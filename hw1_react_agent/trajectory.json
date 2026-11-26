@@ -1,0 +1,182 @@
+{
+  "total_steps": 18,
+  "total_time_ms": 11688,
+  "trajectory": [
+    {
+      "step": 1,
+      "node": "agent",
+      "input": "Яка погода у Києві на 30.11.2026?",
+      "output": "",
+      "tool_calls": [
+        "get_weather"
+      ],
+      "timestamp": "2026-11-26T19:21:08.865549+00:00",
+      "elapsed_ms": 995
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_weather: {'date': '30.11.2026', 'city': 'Kyiv'}",
+      "output": "Kyiv: 15°C, Хмарно (прогноз на 30.11.2026)",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:08.870171+00:00",
+      "elapsed_ms": 1000
+    },
+    {
+      "step": 2,
+      "node": "agent",
+      "input": "Kyiv: 15°C, Хмарно (прогноз на 30.11.2026)",
+      "output": "У Києві 30.11.2026 буде хмарно, температура 15°C.",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:09.523477+00:00",
+      "elapsed_ms": 1653
+    },
+    {
+      "step": 1,
+      "node": "agent",
+      "input": "Порівняй погоду у Києві та Львові 30.11.2026 ?",
+      "output": "",
+      "tool_calls": [
+        "get_weather",
+        "get_weather"
+      ],
+      "timestamp": "2026-11-26T19:21:11.137940+00:00",
+      "elapsed_ms": 3268
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_weather: {'date': '30.11.2026', 'city': 'Kyiv'}",
+      "output": "Kyiv: 15°C, Хмарно (прогноз на 30.11.2026)",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:11.140412+00:00",
+      "elapsed_ms": 3270
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_weather: {'date': '30.11.2026', 'city': 'Lviv'}",
+      "output": "Lviv: 12°C, Дощ (прогноз на 30.11.2026)",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:11.140422+00:00",
+      "elapsed_ms": 3270
+    },
+    {
+      "step": 2,
+      "node": "agent",
+      "input": "Lviv: 12°C, Дощ (прогноз на 30.11.2026)",
+      "output": "У Києві 30.11.2026 очікується хмарна погода з температурою 15°C, тоді як у Львові того ж дня прогнозується дощ при температурі 12°C.",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:11.981512+00:00",
+      "elapsed_ms": 4111
+    },
+    {
+      "step": 1,
+      "node": "agent",
+      "input": "Сплануй одяг на 2 дні у Одесі враховуючи погоду на 27.11.2026 та 28.11.2026 ?",
+      "output": "",
+      "tool_calls": [
+        "get_weather",
+        "get_weather"
+      ],
+      "timestamp": "2026-11-26T19:21:13.825613+00:00",
+      "elapsed_ms": 5955
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_weather: {'city': 'Odesa', 'date': '27.11.2026'}",
+      "output": "Odesa: 18°C, Сонячно (прогноз на 27.11.2026)",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:13.828480+00:00",
+      "elapsed_ms": 5958
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_weather: {'date': '28.11.2026', 'city': 'Odesa'}",
+      "output": "Odesa: 18°C, Сонячно (прогноз на 28.11.2026)",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:13.828494+00:00",
+      "elapsed_ms": 5958
+    },
+    {
+      "step": 2,
+      "node": "agent",
+      "input": "Odesa: 18°C, Сонячно (прогноз на 28.11.2026)",
+      "output": "У Одесі на 27.11.2026 та 28.11.2026 очікується сонячна погода з температурою 18°C. Рекомендую взяти з собою легкий одяг, наприклад, футболки, шорти або легкі штани, а також сонцезахисні окуляри та головний убір. Ввечері може бути трохи прохолодніше, тому можна взяти з собою легку кофту або піджак.",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:15.053572+00:00",
+      "elapsed_ms": 7183
+    },
+    {
+      "step": 1,
+      "node": "agent",
+      "input": "1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 30.11.2026?",
+      "output": "",
+      "tool_calls": [
+        "get_latitude_longitude",
+        "get_latitude_longitude",
+        "get_weather"
+      ],
+      "timestamp": "2026-11-26T19:21:17.206415+00:00",
+      "elapsed_ms": 9336
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_latitude_longitude: {'city': 'Kyiv'}",
+      "output": "Kyiv: latitude: 50.4501, longitude: 30.5234",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:17.209929+00:00",
+      "elapsed_ms": 9340
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_latitude_longitude: {'city': 'Lviv'}",
+      "output": "Lviv: latitude: 49.8397, longitude: 24.0297",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:17.209942+00:00",
+      "elapsed_ms": 9340
+    },
+    {
+      "step": 1,
+      "node": "tools",
+      "input": "get_weather: {'date': '30.11.2026', 'city': 'Lviv'}",
+      "output": "Lviv: 12°C, Дощ (прогноз на 30.11.2026)",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:17.209948+00:00",
+      "elapsed_ms": 9340
+    },
+    {
+      "step": 2,
+      "node": "agent",
+      "input": "Lviv: 12°C, Дощ (прогноз на 30.11.2026)",
+      "output": "",
+      "tool_calls": [
+        "get_distance"
+      ],
+      "timestamp": "2026-11-26T19:21:17.992348+00:00",
+      "elapsed_ms": 10122
+    },
+    {
+      "step": 2,
+      "node": "tools",
+      "input": "get_distance: {'start_latitude': '50.4501', 'start_longitude': '30.5234', 'end_longitude': '24.0297', 'end_latitude': '49.8397'}",
+      "output": "340",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:17.994583+00:00",
+      "elapsed_ms": 10124
+    },
+    {
+      "step": 3,
+      "node": "agent",
+      "input": "340",
+      "output": "Відстань між Києвом та Львовом становить 340 км. У Львові 30.11.2026 буде дощ, температура 12°C.",
+      "tool_calls": [],
+      "timestamp": "2026-11-26T19:21:18.629070+00:00",
+      "elapsed_ms": 10759
+    }
+  ]
+}

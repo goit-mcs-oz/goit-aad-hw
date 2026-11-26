@@ -1,24 +1,24 @@
 # ReAct-агент для [вашої доменної задачі]
 
 ## 1. Опис проєкту
-Коротко (3-5 речень): який агент побудовано, для якої доменної задачі, на якому LLM-провайдері, які ключові можливості.
+ReAct агент у LangGraph, для доменної задачі аподорожі, gemini-2.5-flash.
 
 ## 2. Доменна задача
-- **Домен:** [фінанси / подорожі / DevOps / медицина / ...]
-- **Що вирішує агент:** які запити користувача він обробляє.
+- **Домен:** [подорожі]
+- **Що вирішує агент:** Обробляє запити користувача з приводу погоди, відстані між локаціями.
 - **Інструменти (tools):**
- - `tool_1` — призначення
- - `tool_2` — призначення
- - `tool_3` — призначення
+ - `tget_weather` — отримання прогнозу погоди для міста
+ - `get_latitude_longitude` — отримати географічних координати міста
+ - `get_distance` — отримання відстані між містами
 
 ## 3. Архітектура
-Короткий опис: LLM-провайдер, структура графа (agent + tools + conditional edge), застосовані захисні механізми (max_steps = X, timeout = Y сек, LoopDetector з max_repeats = Z).
+Короткий опис: gemini-2.5-flash, структура графа (agent + tools + conditional edge), застосовані захисні механізми (max_steps = 10, timeout = 120 сек, LoopDetector з max_repeats = 3).
 
 ## 4. Інструкція запуску
-1. Клонувати репозиторій: `git clone <repo-url>` (або відкрити Colab за посиланням).
+1. Клонувати репозиторій: `git@github.com:goit-mcs-oz/goit-aad-hw.git`.
 2. Перейти в директорію: `cd hw1_react_agent`.
 3. Встановити залежності: `pip install -r requirements.txt`.
-4. Налаштувати API-ключ: `export GOOGLE_API_KEY="..."` (або інший провайдер).
+4. Налаштувати API-ключ: `в .env пропимати OPENROUTER_API_KEY=="..."`.
 5. Запустити агента на тест-кейсах: `python test_runner.py`.
 
 ## 5. Результати тестування
@@ -26,9 +26,10 @@
 
 | Test ID | Складність | Кроків | Tool calls    | Час, мс | Статус    |
 |---------|------------|--------|------------------|---------|--------------|
-| TC-001 | simple   | 2   | get_weather × 1 | 1200  | ✅ success  |
-| TC-002 | medium   | 4   | get_weather × 2 | 2300  | ✅ success  |
-| TC-003 | complex  | 7   | get_weather × 3 | 4500  | ⚠️ partial  |
+| TC-001 | simple   | 2   | get_weather × 1 | 2229  | ✅ success  |
+| TC-002 | medium   | 2   | get_weather × 2 | 2797  | ✅ success  |
+| TC-003 | medium   | 2   | get_weather × 2 | 2863  | ✅ success  |
+| TC-003 | complex  | 3   | get_latitude_longitude х 2 get_weather х 1 get_distance х 1 | 3177  | ✅ success  |
 
 ## 6. Аналіз результатів
 **Чи правильно агент обирав tools?**
