@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from logger import TrajectoryLogger
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field, field_validator, model_validator
  
@@ -8,7 +9,7 @@ class WeatherInput(BaseModel):
     """Параметри для запиту погоди."""
     city: str = Field(description='Назва міста (наприклад, "Kyiv")')
     date: str = Field(
-        description="Дата, на яку потрібно отримати прогноз погоди (DD-MM-YYYY)"
+        description="Дата, на яку потрібно отримати прогноз погоди (DD.MM.YYYY)"
     )
  
     @field_validator('city')
@@ -89,7 +90,7 @@ def get_weather(city: str, date: str) -> str:
     про погоду в конкретному місті.
  
     Args:
-        city: Назва міста.
+        city: Назва міста. Англійський переклад
         date: Дата прогнозу погоди.
  
     Returns:
@@ -102,6 +103,7 @@ def get_weather(city: str, date: str) -> str:
         'Odesa': {'temp': 18, 'condition': 'Сонячно'},
     }
     data = weather_data.get(city, {'temp': 20, 'condition': 'Ясно'})
+
     return f'{city}: {data["temp"]}°C, {data["condition"]} (прогноз на {date})'
 
 @tool(args_schema=LocationInput)
