@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+import sqlite3
+from langgraph.checkpoint.sqlite import SqliteSaver
  
 # ── Structured Output Models ─────────────────────────────────────
 class Plan(BaseModel):
@@ -39,7 +41,7 @@ load_dotenv()
 os.environ['OPENROUTER_API_KEY'] = os.getenv("OPENROUTER_API_KEY")
 
 llm = ChatOpenAI(
-    model="google/gemini-2.5-flash",
+    model="google/gemini-3.7-flash",
     base_url="https://openrouter.ai/api/v1",
     api_key=os.getenv("OPENROUTER_API_KEY"),
 )
@@ -177,3 +179,38 @@ result = app.invoke({
 })
 
 print(result)
+
+print('----------------------------------')
+
+conn = sqlite3.connect('agent_state.db', check_same_thread=False)
+saver = SqliteSaver(conn)
+ 
+# Компілюємо граф з checkpointer
+app_with_memory = graph.compile(checkpointer=saver)
+app = graph.compile()
+
+# ── Запуск з thread_id ───────────────────────────────────────────
+config = {'configurable': {'thread_id': 'session-002'}}
+ 
+# Перший запуск
+result = app_with_memory.invoke(
+    {
+        'messages': [HumanMessage( content="'1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 05.12.2026?'?")],
+        'plan': [],
+        'current_step': 0,
+        'results': [],
+        'completed': False,
+    },
+    config=config,
+)
+print(f'Steps completed: {result["current_step"]}')
+ 
+# ── Відновлення стану (після перезапуску програми) ────────────────
+# Той самий thread_id → продовжить з останнього checkpoint
+state = app_with_memory.get_state(config)
+print(f'Restored state: step={state.values.get("current_step")}')
+print(f'Plan: {state.values.get("plan")}')
+print(f'Results so far: {state.values.get("results")}')
+ 
+# ── Незалежні сесії ──────────────────────────────────────────────
+#config2 = {'configurable': {'thread_id': 'session-002'}}
