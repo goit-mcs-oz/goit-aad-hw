@@ -1,3 +1,4 @@
+from knowledge import search_knowledge
 from tools import get_distance, get_latitude_longitude, get_weather
 from pydantic import BaseModel, Field
 from typing import Annotated, TypedDict, Literal
@@ -48,8 +49,8 @@ llm = ChatOpenAI(
 planner_llm = llm.with_structured_output(Plan)
 replanner_llm = llm.with_structured_output(ReplanDecision)
  
-# ──  tools (з ДЗ1) ─────────────────────────────────
-tools = [get_weather, get_latitude_longitude, get_distance]
+# tools
+tools = [get_weather, get_latitude_longitude, get_distance, search_knowledge]
 tools_by_name = {t.name: t for t in tools}
  
 # ── Planner Node ─────────────────────────────────────────────────
@@ -187,12 +188,12 @@ saver = SqliteSaver(conn)
  
 # Компілюємо граф з checkpointer
 app_with_memory = graph.compile(checkpointer=saver)
-app = graph.compile()
 
 # ── Запуск з thread_id ───────────────────────────────────────────
-config = {'configurable': {'thread_id': 'session-002'}}
+config = {'configurable': {'thread_id': 'session-005'}}
  
 # Перший запуск
+"""
 result = app_with_memory.invoke(
     {
         'messages': [HumanMessage( content="'1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 05.12.2026?'?")],
@@ -204,6 +205,7 @@ result = app_with_memory.invoke(
     config=config,
 )
 print(f'Steps completed: {result["current_step"]}')
+"""
  
 # ── Відновлення стану (після перезапуску програми) ────────────────
 # Той самий thread_id → продовжить з останнього checkpoint
@@ -212,5 +214,18 @@ print(f'Restored state: step={state.values.get("current_step")}')
 print(f'Plan: {state.values.get("plan")}')
 print(f'Results so far: {state.values.get("results")}')
  
-# ── Незалежні сесії ──────────────────────────────────────────────
-#config2 = {'configurable': {'thread_id': 'session-002'}}
+print('----------------------------------')
+
+result = app.invoke({
+    "messages": [
+        HumanMessage(
+            content="Популярні туристичні місця України"
+        )
+    ],
+    "plan": [],
+    "current_step": 0,
+    "results": [],
+    "completed": False,
+})
+
+print(result)
