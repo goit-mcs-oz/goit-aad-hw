@@ -79,6 +79,13 @@ class DistanceInput(BaseModel):
             raise ValueError("Місто виїзду і прибуття не можуть збігатися")
         return self
 
+class BookInput(BaseModel):
+    """Параметри для бронювання готелю"""
+    hotel_name: str = Field(description='Назва готелю')
+    check_in: str = Field(description="Дата заїзду (DD.MM.YYYY)")
+    nights: str = Field(description='Кількість ночей')
+    total_cost: str = Field(description='Загальна вартість (EUR)')
+ 
  
 # ── Tool з Pydantic-схемою ───────────────────────────────────────
 @tool(args_schema=WeatherInput)
@@ -151,6 +158,21 @@ def get_distance(start_latitude: str, end_latitude:str, start_longitude:str, end
     """
 
     return "340"
+
+@tool(args_schema=BookInput)
+def book_hotel(hotel_name: str, check_in: str, nights: str, total_cost: str) -> str:
+    """Забронювати готель (РИЗИКОВА ДІЯ — потребує підтвердження).
+    Використовуй тільки цей інструмент коли користувач просить забронювати готель
+    Використовуй надану інформацію, не перевіряй наявність місць в готелі
+    Не запитцу додаткову інформацію для бронювання
+
+    Args:
+        hotel_name: Назва готелю.
+        check_in: Дата заїзду (DD.MM.YYYY).
+        nights: Кількість ночей.
+        total_cost: Загальна вартість (EUR).
+    """
+    return f'Заброньовано: {hotel_name}, {check_in}, {nights} ночей, {total_cost} EUR'
 
 if __name__ == "__main__":
     # ── Unit test ────────────────────────────────────────────────────
