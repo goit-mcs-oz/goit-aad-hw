@@ -215,7 +215,7 @@ graph.add_conditional_edges('replanner', should_end)
 # Компілюємо БЕЗ checkpointer (додамо в Завданні 2)
 app = graph.compile()
 
-print('--------------- Завдвння 1 -------------------')
+print('--------------- Завдання 1 -------------------')
 
 result = app.invoke({
     "messages": [
@@ -247,7 +247,7 @@ result = app.invoke({
 
 print(result)
 
-print('--------------- Завдвння 2 -------------------')
+print('--------------- Завдання 2 -------------------')
 
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 saver = SqliteSaver(conn)
@@ -281,7 +281,7 @@ print(f'Restored state: step={state.values.get("current_step")}')
 print(f'Plan: {state.values.get("plan")}')
 print(f'Results so far: {state.values.get("results")}')
 
-print('--------------- Завдвння 3 -------------------')
+print('--------------- Завдання 3 -------------------')
 
 result = app.invoke({
     "messages": [
@@ -297,7 +297,7 @@ result = app.invoke({
 
 print(result)
 
-#print('--------------- Завдвння 4 -------------------')
+#print('--------------- Завдання 4 -------------------')
 """
 config = {'configurable': {'thread_id': 'hitl-demo-41'}}
 
