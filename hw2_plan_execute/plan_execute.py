@@ -203,22 +203,24 @@ def should_end(state: PlanExecuteState) -> Literal['executor', '__end__']:
 # ── Граф ─────────────────────────────────────────────────────────
 graph = StateGraph(PlanExecuteState)
 graph.add_node('planner', planner_node)
-#graph.add_node('executor', executor_node)
-graph.add_node('executor', executor_with_hitl)
+graph.add_node('executor', executor_node)
+#graph.add_node('executor', executor_with_hitl)
 graph.add_node('replanner', replanner_node)
  
 graph.add_edge(START, 'planner')
 graph.add_edge('planner', 'executor')
 graph.add_edge('executor', 'replanner')
 graph.add_conditional_edges('replanner', should_end)
-"""
+
 # Компілюємо БЕЗ checkpointer (додамо в Завданні 2)
 app = graph.compile()
 
+print('--------------- Завдвння 1 -------------------')
+
 result = app.invoke({
     "messages": [
         HumanMessage(
-            content="'1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 05.12.2026?'?"
+            content="'1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 15.12.2026?'?"
         )
     ],
     "plan": [],
@@ -234,7 +236,7 @@ print('----------------------------------')
 result = app.invoke({
     "messages": [
         HumanMessage(
-            content="Порівняти погоду у Kyiv та Lviv на 05.12.2026 ?"
+            content="Порівняти погоду у Kyiv та Lviv на 15.12.2026 ?"
         )
     ],
     "plan": [],
@@ -244,8 +246,8 @@ result = app.invoke({
 })
 
 print(result)
-"""
-print('----------------------------------')
+
+print('--------------- Завдвння 2 -------------------')
 
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 saver = SqliteSaver(conn)
@@ -254,13 +256,13 @@ saver = SqliteSaver(conn)
 app_with_memory = graph.compile(checkpointer=saver)
 
 # ── Запуск з thread_id ───────────────────────────────────────────
-config = {'configurable': {'thread_id': 'session-005'}}
+config = {'configurable': {'thread_id': 'session-007'}}
  
 # Перший запуск
-"""
+
 result = app_with_memory.invoke(
     {
-        'messages': [HumanMessage( content="'1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 05.12.2026?'?")],
+        'messages': [HumanMessage( content="'1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 15.12.2026?")],
         'plan': [],
         'current_step': 0,
         'results': [],
@@ -269,18 +271,18 @@ result = app_with_memory.invoke(
     config=config,
 )
 print(f'Steps completed: {result["current_step"]}')
-"""
+
  
 # ── Відновлення стану (після перезапуску програми) ────────────────
 # Той самий thread_id → продовжить з останнього checkpoint
-"""
+
 state = app_with_memory.get_state(config)
 print(f'Restored state: step={state.values.get("current_step")}')
 print(f'Plan: {state.values.get("plan")}')
 print(f'Results so far: {state.values.get("results")}')
-"""
-print('----------------------------------')
-"""
+
+print('--------------- Завдвння 3 -------------------')
+
 result = app.invoke({
     "messages": [
         HumanMessage(
@@ -294,16 +296,16 @@ result = app.invoke({
 })
 
 print(result)
-"""
-print('----------------------------------')
 
-config = {'configurable': {'thread_id': 'hitl-demo-35'}}
+#print('--------------- Завдвння 4 -------------------')
+"""
+config = {'configurable': {'thread_id': 'hitl-demo-41'}}
 
 result = app_with_memory.invoke(
     {
         'messages': [
             HumanMessage(content="Виконай бронювання, Hilton на 15.12.2026, 3 ночі, Загальна вартість 300 EUR" \
-            "одразу перейти до бронювання з фіксованими параметрами")
+            "Одразу перейти до бронювання з фіксованими параметрами")
             ],
         'plan': [],
         'current_step': 0,
@@ -312,18 +314,18 @@ result = app_with_memory.invoke(
     },
     config=config,
 )
+"""
+#print("RESULT:", result)
+#print("INTERRUPT:", result.get("__interrupt__"))
 
-print("RESULT:", result)
-print("INTERRUPT:", result.get("__interrupt__"))
-
-print("-----------")
+#print("-----------")
 
 # Approve:
 #result = app_with_memory.invoke(Command(resume={'approved': True}), config=config)
 #print("RESULT Approve:", result)
 
 #Reject:
-result = app_with_memory.invoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
-print("RESULT Reject:", result)
+#result = app_with_memory.invoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
+#print("RESULT Reject:", result)
 
 
