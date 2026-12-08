@@ -99,6 +99,10 @@ class PenaltyInput(BaseModel):
             raise ValueError("Amount не може бути від'ємним")
         return v
 
+class SubmitInput(BaseModel):
+    content: str = Field(description="Вміст документа")
+    recipient: str = Field(description="Отримувач документа")
+
 # ── Tool з Pydantic-схемою ───────────────────────────────────────
 @tool(args_schema=DeadlineInput)
 def calculate_deadline(
@@ -250,6 +254,14 @@ def penalty_calculator(
     penalty_amount = round(amount * penalty_rate, 2)
 
     return penalty_amount
+
+@tool(args_schema=SubmitInput)
+def submit_document(content: str, recipient: str) -> str:
+    """
+    Подання документа.
+    Ризикова операція, потребує HITL (Human-in-the-Loop).
+    """
+    return f'Документ від {recipient} поданий'
 
 if __name__ == "__main__":
     # ── Unit test ────────────────────────────────────────────────────
