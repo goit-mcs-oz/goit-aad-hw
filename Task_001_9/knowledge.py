@@ -229,11 +229,11 @@ def search_legislation(query: str) -> str:
     Returns:
         Топ-3 релевантних документи з бази знань.
     """
-    results = knowledge_base.query(query_texts=[query], n_results=2)
+    results = knowledge_base.query(query_texts=[query], n_results=3)
     docs = results['documents'][0]
     return '\n---\n'.join(docs)
 
 if __name__ == "__main__":
     # Тест:
-    result = search_legislation.invoke({'query': 'оплата праці'})
+    result = search_legislation.invoke({'query': 'строки звернення до суду невиплата зарплати стаття 233 кзпп'})
     print(f'RAG result:\n{result}')

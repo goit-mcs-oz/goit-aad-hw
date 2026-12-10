@@ -33,7 +33,7 @@ class DocumentInput(BaseModel):
     """Параметри для генерації документу"""
 
     template_type: str = Field(description='Тип документу')
-    document_date: str = Field(description='Дата у форматі DD-MM-YYYY')
+    document_date: str = Field(description='Дата у форматі DD.MM.YYYY')
  
     @field_validator('template_type')
     @classmethod
@@ -113,11 +113,11 @@ def calculate_deadline(
     Розраховує кінцеву дату строку в робочих днях.
 
     Args:
-        start_date: Початкова дата у форматі DD-MM-YYYY.
+        start_date: Початкова дата у форматі DD.MM.YYYY.
         business_days: Кількість робочих днів.
 
     Returns:
-        Кінцева дата у форматі DD-MM-YYYY.
+        Кінцева дата у форматі DD.MM.YYYY.
     """
 
     start = datetime.strptime(start_date, "%d.%m.%Y").date()
