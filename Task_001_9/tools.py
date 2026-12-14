@@ -10,7 +10,7 @@ from typing import Any, Literal
 class DeadlineInput(BaseModel):
     """Параметри для розрахунку кінцеву дату строку в робочих днях."""
 
-    start_date: str = Field(description='Початкова дата у форматі DD-MM-YYYY')
+    start_date: str = Field(description='Початкова дата у форматі DD.MM.YYYY')
     business_days: int = Field(
         description="Кількість робочих днів"
     )
