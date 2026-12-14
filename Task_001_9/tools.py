@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 from logger import TrajectoryLogger
 from langchain_core.tools import tool
@@ -24,7 +25,7 @@ class DeadlineInput(BaseModel):
 
     @field_validator('business_days')
     @classmethod
-    def business_days_not_negative(cls, v: int) -> str:
+    def business_days_not_negative(cls, v: int) -> int:
         if v < 0:
             raise ValueError('Початкова дата не може бути відʼємною')
         return v
@@ -32,7 +33,11 @@ class DeadlineInput(BaseModel):
 class DocumentInput(BaseModel):
     """Параметри для генерації документу"""
 
-    template_type: str = Field(description='Тип документу')
+    template_type: Literal[
+        "contract",
+        "power_of_attorney",
+        "claim"
+    ] = Field(description="Тип документа: contract, power_of_attorney або claim")
     document_date: str = Field(description='Дата у форматі DD.MM.YYYY')
  
     @field_validator('template_type')
@@ -54,6 +59,15 @@ class DocumentInput(BaseModel):
                 f"Невідомий тип документа: {value}. "
                 f"Доступні типи: {', '.join(allowed_types)}"
             )
+
+        try:
+            datetime.strptime(value, "%d.%m.%Y")
+        except ValueError:
+            raise ValueError(
+                "Некоректна дата. Очікується формат DD.MM.YYYY"
+            )
+
+        return v
 
         return value
 
@@ -108,32 +122,53 @@ class SubmitInput(BaseModel):
 def calculate_deadline(
     start_date: str,
     business_days: int
-) -> str:
+) -> dict:
     """
     Розраховує кінцеву дату строку в робочих днях.
 
-    Args:
-        start_date: Початкова дата у форматі DD.MM.YYYY.
-        business_days: Кількість робочих днів.
-
-    Returns:
-        Кінцева дата у форматі DD.MM.YYYY.
+    Робочими вважаються понеділок-п'ятниця.
     """
 
-    start = datetime.strptime(start_date, "%d.%m.%Y").date()
+    try:
+        start = datetime.strptime(
+            start_date, "%d.%m.%Y"
+        ).date()
 
-    current_date = start
-    days_counted = 0
+        current_date = start
+        days_counted = 0
 
-    while days_counted < business_days:
-        current_date += timedelta(days=1)
+        while days_counted < business_days:
+            current_date += timedelta(days=1)
 
-        is_weekend = current_date.weekday() >= 5
+            if current_date.weekday() < 5:
+                days_counted += 1
 
-        if not is_weekend:
-            days_counted += 1
+        return {
+            "status": "success",
+            "data": {
+                "deadline": current_date.strftime("%d.%m.%Y"),
+                "start_date": start_date,
+                "business_days": business_days
+            }
+        }
 
-    return current_date.strftime("%d.%m.%Y")
+    except ValueError as e:
+        return {
+            "status": "error",
+            "error": {
+                "code": "INVALID_DATE",
+                "message": str(e)
+            }
+        }
+
+    except Exception:
+        return {
+            "status": "error",
+            "error": {
+                "code": "CALCULATION_ERROR",
+                "message": "Не вдалося розрахувати кінцеву дату"
+            }
+        }
 
 
 def generate_document_template(
@@ -205,63 +240,188 @@ _________________
 """
     }
 
-    document = templates[template_type].format(
-        current_date=document_date
-    )
+    try:
+        template = templates.get(template_type)
 
-    return {
-        "success": True,
-        "template_type": template_type,
-        "document": document,
-        "status": "draft"
-    }
+        if template is None:
+            return {
+                "status": "error",
+                "data": None,
+                "error": {
+                    "code": "UNSUPPORTED_TEMPLATE",
+                    "message": f"Непідтримуваний тип документа: {template_type}"
+                }
+            }
+
+        document = template.format(
+            current_date=document_date
+        ).strip()
+
+        return {
+            "status": "success",
+            "data": {
+                "template_type": template_type,
+                "document": document,
+                "document_status": "draft"
+            },
+            "error": None
+        }
+
+    except Exception:
+        return {
+            "status": "error",
+            "data": None,
+            "error": {
+                "code": "DOCUMENT_GENERATION_ERROR",
+                "message": "Не вдалося згенерувати шаблон документа"
+            }
+        }
 
 @tool(args_schema=DocumentInput)
 def generate_document(
-    template_type: Literal["contract", "power_of_attorney", "claim"],
+    template_type: Literal[
+        "contract",
+        "power_of_attorney",
+        "claim"
+    ],
     document_date: str,
 ) -> dict:
     """
     Генерує шаблон юридичного документа.
 
-    Підтримувані типи template_type:
-    contract, power_of_attorney, claim.
+    Підтримувані типи:
+    - contract — договір;
+    - power_of_attorney — довіреність;
+    - claim — позовна заява.
 
-    Документ створюється як шаблон
+    Документ створюється як чернетка.
     """
 
-    return generate_document_template(
-    template_type=template_type,
-    document_date=document_date
-)
+    try:
+        return generate_document_template(
+            template_type=template_type,
+            document_date=document_date
+        )
+
+    except Exception:
+        return {
+            "status": "error",
+            "data": None,
+            "error": {
+                "code": "TOOL_EXECUTION_ERROR",
+                "message": "Помилка під час виконання інструмента"
+            }
+        }
 
 @tool(args_schema=PenaltyInput)
 def penalty_calculator(
-    violation_type:  Literal["late_payment", "contract_breach", "non_delivery"],
+    violation_type: Literal[
+        "late_payment",
+        "contract_breach",
+        "non_delivery"
+    ],
     amount: float
-) -> int:
+) -> dict:
     """
-    Розрахунок штрафу/пені в залежності від типу порушення: late_payment, contract_breach, non_delivery
+    Розраховує штраф залежно від типу порушення договору.
+
+    Типи порушень:
+    - late_payment — прострочення платежу (5%);
+    - contract_breach — порушення договору (10%);
+    - non_delivery — непоставка товару (15%).
     """
 
-    penalty_rates = {
-        "late_payment": 0.05,      # 5%
-        "contract_breach": 0.10,   # 10%
-        "non_delivery": 0.15       # 15%
-    }
+    try:
+        penalty_rates = {
+            "late_payment": Decimal("0.05"),
+            "contract_breach": Decimal("0.10"),
+            "non_delivery": Decimal("0.15")
+        }
 
-    penalty_rate = penalty_rates[violation_type]
-    penalty_amount = round(amount * penalty_rate, 2)
+        penalty_rate = penalty_rates.get(violation_type)
 
-    return penalty_amount
+        penalty_amount = (
+            Decimal(str(amount)) * penalty_rate
+        ).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP
+        )
 
-@tool(args_schema=SubmitInput)
-def submit_document(content: str, recipient: str) -> str:
+        return {
+            "status": "success",
+            "data": {
+                "violation_type": violation_type,
+                "original_amount": amount,
+                "penalty_rate": float(penalty_rate),
+                "penalty_amount": float(penalty_amount)
+            },
+            "error": None
+        }
+
+    except Exception:
+        return {
+            "status": "error",
+            "data": None,
+            "error": {
+                "code": "PENALTY_CALCULATION_ERROR",
+                "message": "Не вдалося розрахувати штраф"
+            }
+        }
+
+@tool(args_schema=DocumentInput)
+def submit_document(
+    content: str,
+    recipient: str
+) -> dict:
     """
-    Подання документа.
-    Ризикова операція, потребує HITL (Human-in-the-Loop).
+    Подання документа отримувачу.
+
+    Ризикова операція, потребує підтвердження людини (HITL).
     """
-    return f'Документ від {recipient} поданий'
+
+    try:
+        if not content.strip():
+            return {
+                "status": "error",
+                "data": None,
+                "error": {
+                    "code": "EMPTY_DOCUMENT",
+                    "message": "Вміст документа не може бути порожнім"
+                }
+            }
+
+        if not recipient.strip():
+            return {
+                "status": "error",
+                "data": None,
+                "error": {
+                    "code": "EMPTY_RECIPIENT",
+                    "message": "Отримувач документа не може бути порожнім"
+                }
+            }
+
+        # Тут має виконуватися фактичне подання документа
+        # Наприклад: API-запит до державного сервісу.
+
+        return {
+            "status": "success",
+            "data": {
+                "recipient": recipient,
+                "document_status": "submitted",
+                "message": f"Документ для {recipient} успішно поданий"
+            },
+            "error": None
+        }
+
+    except Exception:
+        return {
+            "status": "error",
+            "data": None,
+            "error": {
+                "code": "DOCUMENT_SUBMISSION_ERROR",
+                "message": "Не вдалося подати документ"
+            }
+        }
 
 if __name__ == "__main__":
     # ── Unit test ────────────────────────────────────────────────────
