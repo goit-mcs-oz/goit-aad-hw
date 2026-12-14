@@ -8,3 +8,6 @@
 
 Тести
 ![picture](images/1.png)
+
+Знімок стану після переривання 
+![picture](images/2.png)
