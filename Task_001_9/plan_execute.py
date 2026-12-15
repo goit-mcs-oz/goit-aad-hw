@@ -2,6 +2,7 @@
 import operator
 import os
 import sqlite3
+import time
 from typing import Annotated, List, Literal, Optional, TypedDict
 
 from dotenv import load_dotenv
@@ -14,6 +15,7 @@ from tools import calculate_deadline, generate_document, penalty_calculator, sub
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command, interrupt
 from langgraph.checkpoint.sqlite import SqliteSaver
+from react_agent import react_app
 
 # ── Structured Output Models ─────────────────────────────────────
 class Plan(BaseModel):
@@ -39,6 +41,7 @@ class PlanExecuteState(TypedDict):
     current_step: int         # поточний крок (0-indexed)
     results: list[str]        # результати виконаних кроків
     completed: bool
+    start: int
 
 # ── LLM ──────────────────────────────────────────────────────────
 load_dotenv()
@@ -137,31 +140,24 @@ def executor_with_hitl(state: PlanExecuteState) -> dict:
     }
 
 def executor_node(state: PlanExecuteState) -> dict:
-    """Виконує поточний крок плану."""
     step_idx = state['current_step']
     plan = state['plan']
- 
     if step_idx >= len(plan):
         return {'completed': True}
- 
     current_step = plan[step_idx]
- 
-    # Виконати крок через LLM з tools
-    llm_with_tools = llm.bind_tools(tools)
-    response = llm_with_tools.invoke(
-        f'Виконай цей крок: {current_step}\n'
-        f'Попередні результати: {state["results"]}'
-    )
- 
-    # Якщо LLM викликав tool — виконати
-    result = response.text
-    if hasattr(response, 'tool_calls') and response.tool_calls:
-        for tc in response.tool_calls:
-            tool_fn = tools_by_name.get(tc['name'])
-            if tool_fn:
-                tool_result = tool_fn.invoke(tc['args'])
-                result = f'{tc["name"]}: {tool_result}'
- 
+
+    # Вкладений ReAct агент виконує поточний крок плану
+    react_result = react_app.invoke({
+        'messages': [HumanMessage(content=(
+            f'Виконай цей крок: {current_step}\n'
+            f'Попередні результати: {state["results"]}'
+        ))],
+        'step_count': 0,
+        'start': time.monotonic(),
+    })
+    final = react_result.get('final_response')
+    result = final.answer if final else react_result['messages'][-1].content
+
     return {
         'current_step': step_idx + 1,
         'results': [*state['results'], f'Крок {step_idx+1}: {result}'],

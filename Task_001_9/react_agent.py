@@ -201,7 +201,7 @@ graph.add_conditional_edges('agent', should_continue,
 graph.add_edge('tools', 'agent')  # після tools → назад до agent
 graph.add_edge('formatter', END)
  
-app = graph.compile()
+react_app = graph.compile()
 
 # ── Запуск ───────────────────────────────────────────────────────
 
@@ -209,7 +209,7 @@ logger = TrajectoryLogger()
 
 if __name__ == "__main__":
 
-    result = app.invoke({
+    result = react_app.invoke({
         'messages': 
         [SystemMessage(content="""
                 Ти — AI-асистент, який відповідає на запитання користувача.
