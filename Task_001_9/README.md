@@ -24,5 +24,6 @@
 правових норм та відповідальність за прийняті рішення.
 
 ## Приклади запитів. ReAct
-1. ![picture](images/3.png)
+1. 
+![picture](images/3.png)
 ![picture](images/4.png)
