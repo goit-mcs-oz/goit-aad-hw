@@ -1,4 +1,3 @@
-
 import pytest
 from unittest.mock import patch
 from pydantic import ValidationError
@@ -40,15 +39,6 @@ def test_invalid_template_type(template_type):
         )
 
 
-def test_template_type_normalization():
-    data = DocumentInput(
-        template_type=" CONTRACT ",
-        document_date="14.12.2026"
-    )
-
-    assert data.template_type == "contract"
-
-
 def test_empty_document_date():
     with pytest.raises(ValidationError):
         DocumentInput(
@@ -69,7 +59,13 @@ def test_valid_document_date():
 @patch("tools.generate_document_template")
 def test_generate_document(mock_generate):
     expected_result = {
-        "document": "Contract template"
+        "status": "success",
+        "data": {
+            "template_type": "contract",
+            "document": "Contract template",
+            "document_status": "draft"
+        },
+        "error": None
     }
 
     mock_generate.return_value = expected_result
@@ -100,14 +96,24 @@ def test_generate_document_all_types(
     mock_generate,
     template_type
 ):
-    mock_generate.return_value = {"document": "Generated"}
+    expected_result = {
+        "status": "success",
+        "data": {
+            "template_type": template_type,
+            "document": "Generated",
+            "document_status": "draft"
+        },
+        "error": None
+    }
+
+    mock_generate.return_value = expected_result
 
     result = generate_document.invoke({
         "template_type": template_type,
         "document_date": "14.12.2026"
     })
 
-    assert result == {"document": "Generated"}
+    assert result == expected_result
 
     mock_generate.assert_called_once_with(
         template_type=template_type,

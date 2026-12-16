@@ -60,15 +60,6 @@ class DocumentInput(BaseModel):
                 f"Доступні типи: {', '.join(allowed_types)}"
             )
 
-        try:
-            datetime.strptime(value, "%d.%m.%Y")
-        except ValueError:
-            raise ValueError(
-                "Некоректна дата. Очікується формат DD.MM.YYYY"
-            )
-
-        return v
-
         return value
 
     @field_validator('document_date')
@@ -368,7 +359,7 @@ def penalty_calculator(
             }
         }
 
-@tool(args_schema=DocumentInput)
+@tool(args_schema=SubmitInput)
 def submit_document(
     content: str,
     recipient: str

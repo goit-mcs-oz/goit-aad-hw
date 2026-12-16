@@ -11,9 +11,10 @@ from langchain_openai import ChatOpenAI
 from knowledge import search_legislation
 from logger import TrajectoryLogger
 from safety import LoopDetector
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.types import Command, interrupt
 
-from tools import calculate_deadline, generate_document, penalty_calculator
+from tools import calculate_deadline, generate_document, penalty_calculator, submit_document
 
 class AgentResponse(BaseModel):
     answer: str = Field(
@@ -46,7 +47,7 @@ llm = ChatOpenAI(
     temperature=0.1,
 )
 
-tools = [calculate_deadline, generate_document, penalty_calculator, search_legislation]  #  tools
+tools = [calculate_deadline, generate_document, penalty_calculator, search_legislation, submit_document]  #  tools
 llm_with_tools = llm.bind_tools(tools)
 
 # --------------------
@@ -121,6 +122,15 @@ def agent_node_safe(state: AgentState) -> dict:
 tool_node = ToolNode(tools)
 
 def tools_node(state: AgentState) -> dict:
+    calls = state['messages'][-1].tool_calls
+    for call in calls:
+        if call['name'] == 'submit_document':
+            approval = interrupt({'action': call['name'], 'args': call['args']})
+            if not approval.get('approved'):
+                return {'messages': [
+                    ToolMessage(content='Відхилено оператором', tool_call_id=c['id'])
+                    for c in calls
+                ]}
 
     input_messages = state['messages']
 
@@ -225,7 +235,7 @@ if __name__ == "__main__":
         'step_count': 0,
     })
 
-logger.save('trajectory.json')
+    logger.save('trajectory.json')
 
 if __name__ == "__main__":
     # Фінальна відповідь:
