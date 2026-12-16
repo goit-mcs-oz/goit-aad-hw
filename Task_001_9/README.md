@@ -30,3 +30,9 @@
 2. 
 ![picture](images/5.png)
 ![picture](images/6.png)
+
+## Plan-and-Execute
+1. 
+![picture](images/7.png)
+2. 
+![picture](images/8.png)

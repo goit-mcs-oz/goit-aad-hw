@@ -201,8 +201,8 @@ def should_end(state: PlanExecuteState) -> Literal['executor', '__end__']:
 # ── Граф ─────────────────────────────────────────────────────────
 graph = StateGraph(PlanExecuteState)
 graph.add_node('planner', planner_node)
-graph.add_node('executor', executor_node)
-#graph.add_node('executor', executor_with_hitl)
+#graph.add_node('executor', executor_node)
+graph.add_node('executor', executor_with_hitl)
 graph.add_node('replanner', replanner_node)
  
 graph.add_edge(START, 'planner')
@@ -233,7 +233,7 @@ result = app.invoke({
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 saver = SqliteSaver(conn)
 
-config = {'configurable': {'thread_id': 'hitl-demo-05'}}
+config = {'configurable': {'thread_id': 'hitl-demo-09'}}
  
 # Компілюємо граф з checkpointer
 app_with_memory = graph.compile(checkpointer=saver)
@@ -252,10 +252,12 @@ result = app_with_memory.invoke(
     config=config,
 )
 
+"""
 state = app_with_memory.get_state(config)
 print(f'Restored state: step={state.values.get("current_step")}')
 print(f'Plan: {state.values.get("plan")}')
 print(f'Results so far: {state.values.get("results")}')
+"""
 
 #print("INTERRUPT:", result.get("__interrupt__"))
 
@@ -266,5 +268,5 @@ print(f'Results so far: {state.values.get("results")}')
 #print("RESULT Approve:", result)
 
 #Reject:
-#result = app_with_memory.invoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
-#print("RESULT Reject:", result)
+result = app_with_memory.invoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
+print("RESULT Reject:", result)
