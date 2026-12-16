@@ -27,3 +27,6 @@
 1. 
 ![picture](images/3.png)
 ![picture](images/4.png)
+2. 
+![picture](images/5.png)
+![picture](images/6.png)
