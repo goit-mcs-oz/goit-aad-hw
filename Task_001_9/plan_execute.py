@@ -201,8 +201,8 @@ def should_end(state: PlanExecuteState) -> Literal['executor', '__end__']:
 # ── Граф ─────────────────────────────────────────────────────────
 graph = StateGraph(PlanExecuteState)
 graph.add_node('planner', planner_node)
-#graph.add_node('executor', executor_node)
-graph.add_node('executor', executor_with_hitl)
+graph.add_node('executor', executor_node)
+#graph.add_node('executor', executor_with_hitl)
 graph.add_node('replanner', replanner_node)
  
 graph.add_edge(START, 'planner')
