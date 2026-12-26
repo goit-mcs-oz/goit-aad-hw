@@ -958,3 +958,6 @@ if __name__ == "__main__":
     # Цей транспорт використовується для взаємодії
     # MCP-клієнта із сервером через стандартні потоки вводу/виводу.
     mcp.run(transport="stdio")
+
+# Запуск MCP Inspector:
+# npx @modelcontextprotocol/inspector .venv/bin/python mcp_server.py
