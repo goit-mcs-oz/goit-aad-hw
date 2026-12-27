@@ -415,12 +415,17 @@ graph.add_edge(START, "supervisor")
 
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 
-config = {'configurable': {'thread_id': 'demo-37'}}
+config = {'configurable': {'thread_id': 'demo-38'}}
 
 async def main():
     async with AsyncSqliteSaver.from_conn_string(
         "agent_state.db"
     ) as saver:
+
+        load_dotenv()
+        os.environ["LANGSMITH_TRACING"] = "true"
+        os.environ["LANGSMITH_API_KEY"] = os.getenv("LANGSMITH_API_KEY")
+        os.environ["LANGSMITH_PROJECT"] = os.getenv("LANGSMITH_PROJECT")
 
         app = graph.compile(
             checkpointer=saver
