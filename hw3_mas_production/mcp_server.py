@@ -291,67 +291,6 @@ def distance_service(
 
 
 # ============================================================
-# LANGCHAIN TOOLS
-# ============================================================
-
-@tool(args_schema=WeatherInput)
-def get_weather(city: str, date: str) -> str:
-    """
-    Отримати прогноз погоди для міста.
-
-    Використовуйте цей інструмент, коли потрібна
-    інформація про погоду в конкретному місті.
-    """
-
-    try:
-        return weather_service(city, date)
-
-    except Exception as e:
-        return make_response("error", error=str(e))
-
-
-@tool(args_schema=LocationInput)
-def get_latitude_longitude(city: str) -> str:
-    """
-    Отримати географічні координати міста.
-
-    Якщо користувач запитує відстань між містами,
-    викличте цей інструмент окремо для кожного міста.
-    """
-
-    try:
-        return location_service(city)
-
-    except Exception as e:
-        return make_response("error", error=str(e))
-
-
-@tool(args_schema=DistanceInput)
-def get_distance(
-    start_latitude: str,
-    end_latitude: str,
-    start_longitude: str,
-    end_longitude: str,
-) -> str:
-    """
-    Отримати відстань між двома локаціями.
-
-    Повертає географічну відстань у кілометрах.
-    """
-
-    try:
-        return distance_service(
-            start_latitude,
-            end_latitude,
-            start_longitude,
-            end_longitude,
-        )
-
-    except Exception as e:
-        return make_response("error", error=str(e))
-
-
-# ============================================================
 # MCP TOOLS
 # ============================================================
 
@@ -480,6 +419,21 @@ def mcp_get_distance(
             error=str(e),
         )
 
+@mcp.tool()
+def mcp_book_hotel(hotel_name: str, check_in: str, nights: str, total_cost: str) -> str:
+    """Забронювати готель (РИЗИКОВА ДІЯ — потребує підтвердження).
+    Використовуй тільки цей інструмент коли користувач просить забронювати готель
+    Використовуй надану інформацію, не перевіряй наявність місць в готелі
+    Не запитцу додаткову інформацію для бронювання
+
+    Args:
+        hotel_name: Назва готелю.
+        check_in: Дата заїзду (DD.MM.YYYY).
+        nights: Кількість ночей.
+        total_cost: Загальна вартість (EUR).
+    """
+    return f'Заброньовано: {hotel_name}, {check_in}, {nights} ночей, {total_cost} EUR'
+
 
 # ============================================================
 # MCP RESOURCES
@@ -543,17 +497,6 @@ mcp_get_weather.
 Місто: {city}
 Дата: {date}
 """
-
-
-# ============================================================
-# LANGCHAIN TOOLS COLLECTION
-# ============================================================
-
-langchain_tools = [
-    get_weather,
-    get_latitude_longitude,
-    get_distance,
-]
 
 
 # ============================================================

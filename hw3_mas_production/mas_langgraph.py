@@ -1,0 +1,157 @@
+import os
+import operator, sqlite3, time
+from typing import Annotated, Literal, TypedDict
+from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
+from langgraph.graph import StateGraph, START, END
+from langgraph.prebuilt import ToolNode
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+from pydantic import BaseModel, Field
+
+from hw3_mas_production import react_agent
+
+# ── State (з ДЗ1: step_count, trajectory; з ДЗ2: plan, current_step, results) ──
+class MASState(TypedDict):
+    messages: Annotated[list, operator.add]
+    current_agent: str
+    plan: list[str]
+    current_step: int
+    results: list[str]
+    step_count: int                                  # з ДЗ1: max_steps
+    trajectory: Annotated[list, operator.add]         # з ДЗ1: розширений agent_name
+    completed: bool
+    pending_approval: bool                            # для HITL (Завд. 4)
+
+# ── Structured output для supervisor ──
+class RouteDecision(BaseModel):
+    """Рішення супервізора, до якого агента надіслати запит."""
+    action: Literal['planner', 'booker', 'advisor', 'general'] = Field(
+        description='Цільовий агент або "general" для нерозпізнаних запитів',
+    )
+    reasoning: str = Field(description='Коротке пояснення вибору')
+
+# ── LLM ──
+model = 'deepseek/deepseek-v4.1-flash-1214'
+
+load_dotenv()
+llm = ChatOpenAI(
+    model=model,
+    base_url="https://openrouter.ai/api/v1",
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+)
+supervisor_llm = llm.with_structured_output(RouteDecision)
+
+# ── Reused з ДЗ1: розширений TrajectoryLogger ──
+def log_step(agent: str, node: str, action: str, output: str, tools: list = None) -> dict:
+    return {
+        'agent_name': agent, 'node': node, 'action': action[:200],
+        'output': output[:300], 'tools': tools or [],
+        'timestamp': time.time(),
+    }
+
+# ── Supervisor вузол ──
+SUPERVISOR_SYSTEM = """Ти — супервізор customer-support MAS. Маршрутизуй запит:
+- planner: про планування подорожей
+- booker: про бронювання готів
+- researcher_agent: довідкові питання — "як", "які правила", "що таке X" щодо подорожей
+- general: вітання, нерозпізнані запити
+
+Поверни RouteDecision з action та коротким reasoning."""
+
+def supervisor_node(state: MASState) -> dict:
+    user_msg = state['messages'][-1].content if state['messages'] else ''
+    decision = supervisor_llm.invoke([
+        ('system', SUPERVISOR_SYSTEM),
+        ('user', user_msg),
+    ])
+    return {
+        'current_agent': decision.action,
+        'step_count': state.get('step_count', 0) + 1,
+        'trajectory': [log_step('supervisor', 'route', user_msg,
+                                f'→ {decision.action}: {decision.reasoning}')],
+    }
+
+# ── Agent-вузли ──
+# Реалізуйте, перевикористовуючи код з ДЗ1/ДЗ2:
+# booker_agent  — Plan-and-Execute (з ДЗ2): planner_llm → executor → replanner
+# advisor_agent     — ReAct з max_steps + timeout (з ДЗ1): llm.bind_tools → ToolNode → цикл
+# researcher_agent — Agentic RAG з ChromaDB (з ДЗ2): search_knowledge → llm.invoke
+# general_agent  — fallback для нерозпізнаних запитів
+
+# ── Router (conditional edge) ──
+def route(state: MASState) -> Literal['billing', 'tech', 'researcher', 'general', '__end__']:
+    if state.get('completed'): return '__end__'
+    return state.get('current_agent', 'general')
+
+def booker_agent(state: MASState) -> dict:
+    return {
+            'completed': True
+        }
+
+def advisor_agent(state: MASState) -> dict:
+    return {
+            'completed': True
+        }
+
+def researcher_agent(state: MASState) -> dict:
+    result = react_agent.invoke({
+            'messages': 
+            [SystemMessage(content="""
+                    Ти — AI-асистент дослідник, який відповідає на запитання користувача.
+                    Правила:
+                    1. Відповідай українською мовою.
+                    2. Відповідай послідовно на всі запитання.
+                    3. Якщо запит містить декілька питань, не пропускай жодного.
+                    4. Використовуй доступні tools для отримання актуальної інформації.
+                    5. Не вигадуй дані, якщо не маєш достовірної інформації.
+                """),
+                HumanMessage(content='1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 30.11.2026?')],
+            'step_count': 0,
+        })
+
+    print(result["messages"][-1].text)
+
+    return {
+            'completed': True
+        }
+
+def general_agent(state: MASState) -> dict:
+    return {
+            'completed': True
+        }
+
+# ── Граф ──
+g = StateGraph(MASState)
+g.add_node('supervisor', supervisor_node)
+g.add_node('billing', booker_agent)
+g.add_node('tech', advisor_agent)
+g.add_node('researcher', researcher_agent)
+g.add_node('general', general_agent)
+
+g.add_edge(START, 'supervisor')
+g.add_conditional_edges('supervisor', route)
+# Додайте ребра для кожного агента:
+# - billing: conditional (pending_approval → approval_gate, completed → END, else → billing)
+# - tech: conditional (completed → END, else → tech)
+# - researcher, general: → END
+
+# ── Checkpointer ──
+conn = sqlite3.connect('agent_state.db', check_same_thread=False)
+saver = SqliteSaver(conn)
+app = g.compile(checkpointer=saver)
+
+# ── Демо ──
+if __name__ == "__main__":
+    for tid, query in [('1', 'Яка погода у Києві на 31.12.2026?'),
+                       #('2', 'Пристрій не вмикається після оновлення прошивки'),
+                       #('3', 'Які правила повернення коштів за невикористаний період?')
+                       ]:
+        config = {'configurable': {'thread_id': f'demo-{tid}'}}
+        result = app.invoke({
+            'messages': [HumanMessage(content=query)], 'current_agent': '',
+            'plan': [], 'current_step': 0, 'results': [],
+            'step_count': 0, 'trajectory': [], 'completed': False, 'pending_approval': False,
+        }, config=config)
+        print(f'\n[demo-{tid}] {query[:50]}... → agent={result["current_agent"]}')
+        print(f'  trajectory steps: {len(result["trajectory"])}')
