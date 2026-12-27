@@ -13,6 +13,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain.agents import create_agent
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from tool_guardrail_extension import tool_guardrail
 from guardrails import input_guardrail, output_guardrail
 
 """
@@ -51,10 +52,18 @@ def _last_user_message(state: AnalysisState) -> str:
             return message.content
     return ""
 
-def select_tool(tools, tool_name):
+def select_tool(tools, agent_name, tool_name):
     selected_tool = [
-    tool for tool in tools
-    if tool.name == tool_name]
+        tool for tool in tools
+        if tool.name == tool_name
+        and tool_guardrail(agent_name, tool.name)
+    ]
+
+    if not selected_tool:
+        raise PermissionError(
+            f"Agent '{agent_name}' does not have permission "
+            f"to use tool '{tool_name}'"
+        )
 
     return selected_tool
 
@@ -225,7 +234,7 @@ async def data_loader_node(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'load_sales_data'),
+        tools=select_tool(tools, 'data_loader', 'load_sales_data'),
         system_prompt=(
             "Ти агент завантаження данних. "
             "Використовуй MCP-tool що завантажує дані про продажі за вказаний звітний період та регіон"
@@ -278,7 +287,7 @@ async def sales_analyst_node(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'calculate_kpis'),
+        tools=select_tool(tools, 'sales_analyst', 'calculate_kpis'),
         system_prompt=(
             "Ти агент що аналізує KPI, тренди та ключові метрики "
             "Використовуй MCP-tool що аналізує KPI"
@@ -331,7 +340,7 @@ async def anomaly_detector_node(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'detect_sales_anomalies'),
+        tools=select_tool(tools, 'anomaly_detector', 'detect_sales_anomalies'),
         system_prompt=(
             "Ти агент що виявляє аномалії та нетипові патерни"
             "Використовуй MCP-tool що виявляє аномалії та нетипові патерни"
@@ -406,7 +415,7 @@ async def report_reviewer_with_hitl(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, "export_dashboard"),
+        tools=select_tool(tools, "report_reviewer", "export_dashboard"),
         system_prompt=(
             "Ти агент експорту аналітичного звіту. "
             "Використовуй MCP-tool export_dashboard "
