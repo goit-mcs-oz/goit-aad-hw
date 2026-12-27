@@ -1,8 +1,9 @@
 import os
 import asyncio
+import sqlite3
 from typing import Annotated, Literal, TypedDict
 
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -10,17 +11,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain.agents import create_agent
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 """
 Мультиагентна система у LangGraph.
 Патерн: supervisor / router
 """
 
-# ── Опис state ───────────────────────────────────────────────────
-# messages зберігає історію повідомлень;
-# current_agent показує, куди має перейти виконання;
-# resolved сигналізує, чи вже сформовано фінальну відповідь.
-
+model = 'nvidia/nemotron-3.5-lightning'
 
 class AnalysisState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
@@ -31,10 +29,9 @@ class AnalysisState(TypedDict):
     anomalies: dict
     report: dict
 
-# ── LLM 
 load_dotenv()
 llm = ChatOpenAI(
-    model="google/gemini-3.8-flash",
+    model=model,
     base_url="https://openrouter.ai/api/v1",
     api_key=os.getenv("OPENROUTER_API_KEY"),
 )
@@ -52,20 +49,26 @@ def _last_user_message(state: AnalysisState) -> str:
             return message.content
     return ""
 
-# ── Supervisor / triage 
+def select_tool(tools, tool_name):
+    selected_tool = [
+    tool for tool in tools
+    if tool.name == tool_name]
+
+    return selected_tool
+
+# ── Supervisor 
 
 def supervisor_node(state: AnalysisState) -> Command[
     Literal[
         "data_loader",
-       # "sales_analyst",
-       # "anomaly_detector",
-       # "report_reviewer",
+        "sales_analyst",
+        "anomaly_detector",
+        "report_reviewer",
         "__end__"]
     ]:
 
     """
     Аналізує запит користувача і вирішує, якому агенту передати роботу.
-
 
     Повертає:
         - current_agent: data_loader / sales_analyst / anomaly_detector / report_reviewer
@@ -85,7 +88,6 @@ def supervisor_node(state: AnalysisState) -> Command[
 
     prompt = f"""
     Ти Supervisor мультиагентної системи аналізу продажів.
-
     Твоє завдання — координувати агентів.
 
     ЗАПИТ КОРИСТУВАЧА: {user_request}
@@ -103,23 +105,20 @@ def supervisor_node(state: AnalysisState) -> Command[
     3. Після KPI — anomaly_detector.
     4. Після пошуку аномалій — report_reviewer.
     5. Після успішної перевірки — human approval.
-    6. Після погодження — END.
-    7. Якщо перевірка не пройдена — повернися до відповідного
-       етапу аналізу або завершуй процес, якщо є критична помилка.
+    6. Після погодження, формування звіту і експорту, навіть якщо він не повний — поверни END.
+    7. Якщо експорт відхилено користувачем — повернися до відповідного
+       етапу аналізу або завершуй процес, якщо є критична помилка (повертай END).
 
     Не пропускай обов'язкові етапи.
     Не дозволяй автоматичний експорт без підтвердження людини.
 
-    Поточний стан:
-    {context}
-
-    Визнач наступного агента на основі поточного стану.
-    Поверни лише одне слово: data_loader або sales_analyst або anomaly_detector або report_reviewer
+    Визнач наступного агента на основі поточного стану {context}.
+    Поверни лише одне слово: data_loader або sales_analyst або anomaly_detector або report_reviewer або END
     """
 
     response = llm.invoke(prompt)
     current_agent = response.text.strip()
-    print('!!!! current_agent:', current_agent)
+    print('!!! current_agent:', current_agent) 
     if "data_loader" in current_agent:
         return Command(
             update={
@@ -132,25 +131,25 @@ def supervisor_node(state: AnalysisState) -> Command[
     if "sales_analyst" in current_agent:
         return Command(
             update={
-                "current_agent": "data_loader"
+                "current_agent": "sales_analyst"
             },
-            goto="data_loader"
+            goto="sales_analyst"
         )
     
     if "anomaly_detector" in current_agent:
         return Command(
             update={
-                    "current_agent": "data_loader"
+                    "current_agent": "anomaly_detector"
             },
-            goto="data_loader"
+            goto="anomaly_detector"
         )
 
     if "report_reviewer" in current_agent:
         return Command(
             update={
-                     "current_agent": "data_loader"
+                     "current_agent": "report_reviewer"
             },
-            goto="data_loader"
+            goto="report_reviewer"
         )
 
     return Command(
@@ -180,14 +179,14 @@ async def data_loader_node(state: AnalysisState):
 
     load_dotenv()
     llm = ChatOpenAI(
-        model="google/gemini-3.8-flash",
+        model=model,
         base_url="https://openrouter.ai/api/v1",
         api_key=os.getenv("OPENROUTER_API_KEY"),
     )
 
     agent = create_agent(
         model=llm,
-        tools=tools,
+        tools=select_tool(tools, 'data_loader'),
         system_prompt=(
             "Ти агент завантаження данних. "
             "Використовуй MCP-tool що завантажує дані про продажі за вказаний звітний період та регіон."
@@ -201,8 +200,7 @@ async def data_loader_node(state: AnalysisState):
             "messages": [
                 {
                     "role": "user",
-                    "content": "Завантаж данні і поверни результат який надає tool для періоду вказаному в "
-                    "{user_request}",
+                    "content": f"Завантаж данні і поверни результат який надає tool для періоду вказаному в {user_request}",
                 }
             ]
         }
@@ -215,6 +213,183 @@ async def data_loader_node(state: AnalysisState):
         goto="supervisor"
     )
 
+async def sales_analyst_node(state: AnalysisState):
+    """
+    Агент аналізує KPI, тренди та ключові метрики.
+    """
+
+    client = MultiServerMCPClient(
+        {
+            "support": {
+                "transport": "stdio",
+                "command": "python",
+                "args": ["mcp_server.py"],
+            }
+        }
+    )
+
+    tools = await client.get_tools()
+
+    load_dotenv()
+    llm = ChatOpenAI(
+        model=model,
+        base_url="https://openrouter.ai/api/v1",
+        api_key=os.getenv("OPENROUTER_API_KEY"),
+    )
+
+    agent = create_agent(
+        model=llm,
+        tools=select_tool(tools, 'sales_analyst'),
+        system_prompt=(
+            "Ти агент що аналізує KPI, тренди та ключові метрики "
+            "Використовуй MCP-tool що аналізує KPI"
+        ),
+    )
+
+    user_request = state.get('user_request',  _last_user_message(state)) 
+
+    result = await agent.ainvoke(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": f"Проаналізуй KPI і поверни результат який надає tool відповідно до {user_request}",
+                }
+            ]
+        }
+    )
+
+    return Command(
+        update={
+            "kpis": result["messages"][-1].text
+        },
+        goto="supervisor"
+    )
+
+async def anomaly_detector_node(state: AnalysisState):
+    """
+    Агент виявляє аномалії та нетипові патерни.
+    """
+
+    client = MultiServerMCPClient(
+        {
+            "support": {
+                "transport": "stdio",
+                "command": "python",
+                "args": ["mcp_server.py"],
+            }
+        }
+    )
+
+    tools = await client.get_tools()
+
+    load_dotenv()
+    llm = ChatOpenAI(
+        model=model,
+        base_url="https://openrouter.ai/api/v1",
+        api_key=os.getenv("OPENROUTER_API_KEY"),
+    )
+
+    agent = create_agent(
+        model=llm,
+        tools=select_tool(tools, 'anomaly_detector'),
+        system_prompt=(
+            "Ти агент що виявляє аномалії та нетипові патерни"
+            "Використовуй MCP-tool що виявляє аномалії та нетипові патерни"
+        ),
+    )
+
+    user_request = state.get('user_request',  _last_user_message(state)) 
+
+    result = await agent.ainvoke(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": f"Вияви аномалії та нетипові патерни і поверни результат який надає tool відповідно до {user_request}",
+                }
+            ]
+        }
+    )
+
+    return Command(
+        update={
+            "anomalies": result["messages"][-1].text
+        },
+        goto="supervisor"
+    )
+
+async def report_reviewer_with_hitl(state: AnalysisState):
+    """
+    Агент перевіряє цілісність і коректність фінального аналітичного результату.
+    """
+
+    client = MultiServerMCPClient(
+        {
+            "support": {
+                "transport": "stdio",
+                "command": "python",
+                "args": ["mcp_server.py"],
+            }
+        }
+    )
+
+    tools = await client.get_tools()
+
+    load_dotenv()
+    llm = ChatOpenAI(
+        model=model,
+        base_url="https://openrouter.ai/api/v1",
+        api_key=os.getenv("OPENROUTER_API_KEY"),
+    )
+
+    agent = create_agent(
+        model=llm,
+        tools=select_tool(tools, 'export_dashboard'),
+        system_prompt=(
+            "Ти агент перевіряє цілісність і коректність фінального аналітичного результату"
+            "Використовуй MCP-tool що робить експорт dashboard (HITL!)"
+        ),
+    )
+
+    result = await agent.ainvoke(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": f"""Перевіряє цілісність і коректність фінального аналітичного результату і 
+                    виконай експорт dashboard (HITL!)""",
+                }
+            ]
+        }
+    )
+
+    # HITL: очікування підтвердження ────────────
+    approval = interrupt({
+        "action": "export_dashboard",
+        "message": "Підтвердіть експорт фінального dashboard",
+        "question": "Дозволити експорт?"
+    })
+
+    # Перевірка рішення користувача ─────────────
+    if not isinstance(approval, dict) or not approval.get("approved"):
+        return Command(
+            update={
+                "report": {
+                    "status": "rejected",
+                    "message": "Експорт відхилено користувачем"
+                },
+            },
+            goto="supervisor"
+        )
+
+    return Command(
+        update={
+            "report": result["messages"][-1].text
+        },
+        goto="supervisor"
+    )
+
 
 graph = StateGraph(AnalysisState)
 
@@ -223,48 +398,54 @@ graph.add_node("supervisor", supervisor_node)
 
 # Спеціалізовані агенти
 graph.add_node("data_loader", data_loader_node)
-#graph.add_node("sales_analyst", sales_analyst)
-#graph.add_node("anomaly_detector", anomaly_detector)
-#graph.add_node("report_reviewer", report_reviewer)
-#graph.add_node("human_approval", human_approval)
+graph.add_node("sales_analyst", sales_analyst_node)
+graph.add_node("anomaly_detector", anomaly_detector_node)
+graph.add_node("report_reviewer", report_reviewer_with_hitl)
 
 # Початок
 graph.add_edge(START, "supervisor")
 
-# Після кожного агента повертаємо контроль Supervisor
-#for agent in [
- #   "data_loader",
-    #"sales_analyst",
-    #"anomaly_detector",
-    #"report_reviewer",
-#]:
- #   graph.add_edge(agent, "supervisor")
+conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 
-# Компіляція
-app = graph.compile(
-    #checkpointer=memory
-)
+config = {'configurable': {'thread_id': 'demo-17'}}
 
 async def main():
-    result = await app.ainvoke(
-        {
-            "messages": [
-                HumanMessage(
-                    content=(
-                        "Потрібно проаналізувати продажі за 2026-Q1: "
-                        "завантажити дані всіх регіонів, "
-                        "обчислити виручку та середній чек, "
-                        "виявити аномальні значення, "
-                        "сформувати короткий аналітичний висновок."
-                    )
-                )
-            ],
-            "current_agent": "",
-        }
-    )
+    async with AsyncSqliteSaver.from_conn_string(
+        "agent_state.db"
+    ) as saver:
 
-    for message in result["messages"]:
-        print(message.content)
+        app = graph.compile(
+            checkpointer=saver
+        )
+
+        result = await app.ainvoke(
+            {
+                "messages": [
+                    HumanMessage(
+                        content=(
+                            "Потрібно проаналізувати продажі за звітний період: 2026-Q1 "
+                            "завантажити дані всіх регіонів, "
+                            "обчислити виручку та середній чек, "
+                            "виявити аномальні значення, "
+                            "сформувати короткий аналітичний висновок."
+                        )
+                    )
+                ],
+                "current_agent": "",
+            },
+            config=config
+        )
+
+        # Approve:
+        #result = await app.ainvoke(Command(resume={'approved': True}), config=config)
+        #print("RESULT Approve:", result)
+
+        #Reject:
+        result = await app.ainvoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
+        print("RESULT Reject:", result)
+
+        for message in result["messages"]:
+            print(message.content)
 
 
 if __name__ == "__main__":
