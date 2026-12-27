@@ -18,7 +18,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 Патерн: supervisor / router
 """
 
-model = 'nvidia/nemotron-3.5-lightning'
+model = 'deepseek/deepseek-v4.1-flash-1214'
 
 class AnalysisState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
@@ -104,10 +104,8 @@ def supervisor_node(state: AnalysisState) -> Command[
     2. Після завантаження даних — sales_analyst.
     3. Після KPI — anomaly_detector.
     4. Після пошуку аномалій — report_reviewer.
-    5. Після успішної перевірки — human approval.
-    6. Після погодження, формування звіту і експорту, навіть якщо він не повний — поверни END.
-    7. Якщо експорт відхилено користувачем — повернися до відповідного
-       етапу аналізу або завершуй процес, якщо є критична помилка (повертай END).
+    5. Після погодження, формування звіту і експорту, навіть якщо він не повний — поверни END.
+    6. Якщо експорт відхилено користувачем — завершуй процес поверни END, якщо є критична помилка (повертай END).
 
     Не пропускай обов'язкові етапи.
     Не дозволяй автоматичний експорт без підтвердження людини.
@@ -119,6 +117,7 @@ def supervisor_node(state: AnalysisState) -> Command[
     response = llm.invoke(prompt)
     current_agent = response.text.strip()
     print('!!! current_agent:', current_agent) 
+    print('!!! context:', context)
     if "data_loader" in current_agent:
         return Command(
             update={
@@ -186,10 +185,10 @@ async def data_loader_node(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'data_loader'),
+        tools=select_tool(tools, 'load_sales_data'),
         system_prompt=(
             "Ти агент завантаження данних. "
-            "Використовуй MCP-tool що завантажує дані про продажі за вказаний звітний період та регіон."
+            "Використовуй MCP-tool що завантажує дані про продажі за вказаний звітний період та регіон"
         ),
     )
 
@@ -200,7 +199,7 @@ async def data_loader_node(state: AnalysisState):
             "messages": [
                 {
                     "role": "user",
-                    "content": f"Завантаж данні і поверни результат який надає tool для періоду вказаному в {user_request}",
+                    "content": f"Завантаж данні і поверни результат який повертає tool для періоду вказаному в {user_request}",
                 }
             ]
         }
@@ -239,7 +238,7 @@ async def sales_analyst_node(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'sales_analyst'),
+        tools=select_tool(tools, 'calculate_kpis'),
         system_prompt=(
             "Ти агент що аналізує KPI, тренди та ключові метрики "
             "Використовуй MCP-tool що аналізує KPI"
@@ -292,7 +291,7 @@ async def anomaly_detector_node(state: AnalysisState):
 
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'anomaly_detector'),
+        tools=select_tool(tools, 'detect_sales_anomalies'),
         system_prompt=(
             "Ти агент що виявляє аномалії та нетипові патерни"
             "Використовуй MCP-tool що виявляє аномалії та нетипові патерни"
@@ -323,14 +322,14 @@ async def report_reviewer_with_hitl(state: AnalysisState):
     """
     Перевірка звіту та експорт із Human-in-the-Loop.
     """
-    print('!!!!!! report_reviewer_with_hitl')
+
     # ========================================================
     # HITL: очікування підтвердження користувача
     # ========================================================
 
+
     approval = interrupt({
         "action": "export_dashboard",
-        "message": "Підтвердіть експорт фінального dashboard",
         "question": "Дозволити експорт?"
     })
 
@@ -339,7 +338,6 @@ async def report_reviewer_with_hitl(state: AnalysisState):
     # ========================================================
 
     if not isinstance(approval, dict) or not approval.get("approved"):
-        print('!!!!!!!!!!!!!!!!!!!!', approval.get("approved"))
         return Command(
             update={
                 "report": {
@@ -417,7 +415,7 @@ graph.add_edge(START, "supervisor")
 
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 
-config = {'configurable': {'thread_id': 'demo-23'}}
+config = {'configurable': {'thread_id': 'demo-37'}}
 
 async def main():
     async with AsyncSqliteSaver.from_conn_string(
@@ -447,12 +445,12 @@ async def main():
         )
 
         # Approve:
-        #result = await app.ainvoke(Command(resume={'approved': True}), config=config)
-        #print("RESULT Approve:", result)
+        result = await app.ainvoke(Command(resume={'approved': True}), config=config)
+        print("RESULT Approve:", result)
 
         #Reject:
-        result = await app.ainvoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
-        print("RESULT Reject:", result)
+        #result = await app.ainvoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
+        #print("RESULT Reject:", result)
 
         print("---------------------")
 

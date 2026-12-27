@@ -1,0 +1,224 @@
+{
+    "report_name": "sales_dashboard",
+    "periods": [
+        "2026-Q1",
+        "2026-Q2"
+    ],
+    "periods_count": 2,
+    "scope": "All regions",
+    "analysis_status": "partially_completed",
+    "analysis_completeness": {
+        "completed_periods": [],
+        "partially_completed_periods": [
+            "2026-Q1",
+            "2026-Q2"
+        ],
+        "total_periods": 2
+    },
+    "results": {
+        "2026-Q1": {
+            "scope": "All regions",
+            "data": {
+                "West": {
+                    "revenue": 245000,
+                    "orders": 980,
+                    "avg_check": 250.0
+                },
+                "Central": {
+                    "revenue": 310000,
+                    "orders": 1105,
+                    "avg_check": 280.5
+                },
+                "East": {
+                    "revenue": 190000,
+                    "orders": 850,
+                    "avg_check": 223.53
+                },
+                "North": {
+                    "revenue": 275000,
+                    "orders": 1000,
+                    "avg_check": 275.0
+                },
+                "South": {
+                    "revenue": 170000,
+                    "orders": 820,
+                    "avg_check": 207.32
+                }
+            },
+            "overall": {
+                "revenue": 1190000,
+                "orders": 4755,
+                "avg_check": 250.26
+            },
+            "kpis": {
+                "revenue_region": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "orders_region": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "avg_check_region": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "revenue_all": {
+                    "status": "not_calculated",
+                    "result": null
+                }
+            },
+            "anomalies": {
+                "revenue": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "orders": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "avg_check": {
+                    "status": "not_calculated",
+                    "result": null
+                }
+            },
+            "analysis_status": "partially_completed",
+            "analysis_completeness": {
+                "kpis": {
+                    "completed": 0,
+                    "total": 4,
+                    "missing": [
+                        {
+                            "metric": "revenue",
+                            "group_by": "region"
+                        },
+                        {
+                            "metric": "orders",
+                            "group_by": "region"
+                        },
+                        {
+                            "metric": "avg_check",
+                            "group_by": "region"
+                        },
+                        {
+                            "metric": "revenue",
+                            "group_by": "all"
+                        }
+                    ]
+                },
+                "anomaly_analysis": {
+                    "completed": 0,
+                    "total": 3,
+                    "missing": [
+                        "revenue",
+                        "orders",
+                        "avg_check"
+                    ]
+                },
+                "all_completed": false
+            }
+        },
+        "2026-Q2": {
+            "scope": "All regions",
+            "data": {
+                "West": {
+                    "revenue": 268000,
+                    "orders": 1020,
+                    "avg_check": 262.75
+                },
+                "Central": {
+                    "revenue": 335000,
+                    "orders": 1170,
+                    "avg_check": 286.32
+                },
+                "East": {
+                    "revenue": 215000,
+                    "orders": 860,
+                    "avg_check": 250.0
+                },
+                "North": {
+                    "revenue": 292000,
+                    "orders": 1040,
+                    "avg_check": 280.77
+                },
+                "South": {
+                    "revenue": 241000,
+                    "orders": 940,
+                    "avg_check": 256.38
+                }
+            },
+            "overall": {
+                "revenue": 1351000,
+                "orders": 5030,
+                "avg_check": 268.59
+            },
+            "kpis": {
+                "revenue_region": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "orders_region": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "avg_check_region": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "revenue_all": {
+                    "status": "not_calculated",
+                    "result": null
+                }
+            },
+            "anomalies": {
+                "revenue": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "orders": {
+                    "status": "not_calculated",
+                    "result": null
+                },
+                "avg_check": {
+                    "status": "not_calculated",
+                    "result": null
+                }
+            },
+            "analysis_status": "partially_completed",
+            "analysis_completeness": {
+                "kpis": {
+                    "completed": 0,
+                    "total": 4,
+                    "missing": [
+                        {
+                            "metric": "revenue",
+                            "group_by": "region"
+                        },
+                        {
+                            "metric": "orders",
+                            "group_by": "region"
+                        },
+                        {
+                            "metric": "avg_check",
+                            "group_by": "region"
+                        },
+                        {
+                            "metric": "revenue",
+                            "group_by": "all"
+                        }
+                    ]
+                },
+                "anomaly_analysis": {
+                    "completed": 0,
+                    "total": 3,
+                    "missing": [
+                        "revenue",
+                        "orders",
+                        "avg_check"
+                    ]
+                },
+                "all_completed": false
+            }
+        }
+    }
+}
