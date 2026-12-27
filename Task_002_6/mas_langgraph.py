@@ -321,8 +321,38 @@ async def anomaly_detector_node(state: AnalysisState):
 
 async def report_reviewer_with_hitl(state: AnalysisState):
     """
-    Агент перевіряє цілісність і коректність фінального аналітичного результату.
+    Перевірка звіту та експорт із Human-in-the-Loop.
     """
+    print('!!!!!! report_reviewer_with_hitl')
+    # ========================================================
+    # HITL: очікування підтвердження користувача
+    # ========================================================
+
+    approval = interrupt({
+        "action": "export_dashboard",
+        "message": "Підтвердіть експорт фінального dashboard",
+        "question": "Дозволити експорт?"
+    })
+
+    # ========================================================
+    # Перевірка рішення користувача
+    # ========================================================
+
+    if not isinstance(approval, dict) or not approval.get("approved"):
+        print('!!!!!!!!!!!!!!!!!!!!', approval.get("approved"))
+        return Command(
+            update={
+                "report": {
+                    "status": "rejected",
+                    "message": "Експорт відхилено користувачем",
+                }
+            },
+            goto="supervisor"
+        )
+
+    # ========================================================
+    # Якщо користувач погодив — виконуємо експорт
+    # ========================================================
 
     client = MultiServerMCPClient(
         {
@@ -336,19 +366,13 @@ async def report_reviewer_with_hitl(state: AnalysisState):
 
     tools = await client.get_tools()
 
-    load_dotenv()
-    llm = ChatOpenAI(
-        model=model,
-        base_url="https://openrouter.ai/api/v1",
-        api_key=os.getenv("OPENROUTER_API_KEY"),
-    )
-
     agent = create_agent(
         model=llm,
-        tools=select_tool(tools, 'export_dashboard'),
+        tools=select_tool(tools, "export_dashboard"),
         system_prompt=(
-            "Ти агент перевіряє цілісність і коректність фінального аналітичного результату"
-            "Використовуй MCP-tool що робить експорт dashboard (HITL!)"
+            "Ти агент експорту аналітичного звіту. "
+            "Використовуй MCP-tool export_dashboard "
+            "для експорту звіту у форматі JSON."
         ),
     )
 
@@ -357,35 +381,22 @@ async def report_reviewer_with_hitl(state: AnalysisState):
             "messages": [
                 {
                     "role": "user",
-                    "content": f"""Перевіряє цілісність і коректність фінального аналітичного результату і 
-                    виконай експорт dashboard (HITL!)""",
+                    "content": (
+                        "Виконай експорт dashboard. "
+                        "Назва файлу: sales_dashboard. "
+                        "Формат: json."
+                    )
                 }
             ]
         }
     )
 
-    # HITL: очікування підтвердження ────────────
-    approval = interrupt({
-        "action": "export_dashboard",
-        "message": "Підтвердіть експорт фінального dashboard",
-        "question": "Дозволити експорт?"
-    })
-
-    # Перевірка рішення користувача ─────────────
-    if not isinstance(approval, dict) or not approval.get("approved"):
-        return Command(
-            update={
-                "report": {
-                    "status": "rejected",
-                    "message": "Експорт відхилено користувачем"
-                },
-            },
-            goto="supervisor"
-        )
-
     return Command(
         update={
-            "report": result["messages"][-1].text
+            "report": {
+                "status": "exported",
+                "result": result["messages"][-1].text
+            }
         },
         goto="supervisor"
     )
@@ -401,13 +412,12 @@ graph.add_node("data_loader", data_loader_node)
 graph.add_node("sales_analyst", sales_analyst_node)
 graph.add_node("anomaly_detector", anomaly_detector_node)
 graph.add_node("report_reviewer", report_reviewer_with_hitl)
-
 # Початок
 graph.add_edge(START, "supervisor")
 
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 
-config = {'configurable': {'thread_id': 'demo-17'}}
+config = {'configurable': {'thread_id': 'demo-23'}}
 
 async def main():
     async with AsyncSqliteSaver.from_conn_string(
@@ -443,6 +453,8 @@ async def main():
         #Reject:
         result = await app.ainvoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
         print("RESULT Reject:", result)
+
+        print("---------------------")
 
         for message in result["messages"]:
             print(message.content)
