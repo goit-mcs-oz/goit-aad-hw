@@ -228,13 +228,12 @@ def make_response(
 def weather_service(city: str, date: str) -> str:
     """Бізнес-логіка отримання погоди."""
 
-    data = WEATHER_DATA.get(
-        city,
-        {
-            "temp": 20,
-            "condition": "Ясно",
-        },
-    )
+    data = WEATHER_DATA.get(city)
+
+    if data is None:
+        raise ValueError(
+            f"Погодні дані для міста {city} не знайдено"
+        )
 
     return (
         f'{city}: {data["temp"]}°C, '
@@ -410,8 +409,6 @@ def mcp_get_latitude_longitude(
     try:
         params = LocationInput(city=city)
 
-        result = location_service(params.city)
-
         coordinates = LOCATION_DATA[params.city]
 
         return make_response(
@@ -482,6 +479,70 @@ def mcp_get_distance(
             "error",
             error=str(e),
         )
+
+
+# ============================================================
+# MCP RESOURCES
+# ============================================================
+
+@mcp.resource("weather://cities")
+def get_available_cities() -> str:
+    """
+    MCP Resource: отримати погодні дані всіх міст.
+
+    URI: weather://cities
+    """
+
+    try:
+        return make_response(
+            "success",
+            data=WEATHER_DATA,
+        )
+
+    except Exception as e:
+        return make_response(
+            "error",
+            error=str(e),
+        )
+
+
+# ============================================================
+# MCP PROMPTS
+# ============================================================
+
+@mcp.prompt()
+def weather_analysis(
+    city: str,
+    date: str,
+) -> str:
+    """
+    MCP Prompt: шаблон аналізу погоди.
+
+    Args:
+        city: Назва міста.
+        date: Дата прогнозу DD.MM.YYYY.
+    """
+
+    return f"""
+Ти — асистент з аналізу погоди.
+
+Проаналізуй прогноз погоди для міста {city}
+на дату {date}.
+
+Використовуй такі правила:
+
+1. Визнач температуру повітря.
+2. Опиши погодні умови.
+3. Оціни, чи підходить погода для прогулянки.
+4. Дай рекомендації щодо одягу.
+5. Відповідай українською мовою.
+
+Для отримання прогнозу використовуй MCP Tool:
+mcp_get_weather.
+
+Місто: {city}
+Дата: {date}
+"""
 
 
 # ============================================================
