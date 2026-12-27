@@ -13,6 +13,8 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain.agents import create_agent
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from guardrails import input_guardrail, output_guardrail
+
 """
 Мультиагентна система у LangGraph.
 Патерн: supervisor / router
@@ -56,6 +58,22 @@ def select_tool(tools, tool_name):
 
     return selected_tool
 
+def sanitize_state(state: AnalysisState) -> dict:
+    return {
+        "sales_data": output_guardrail(
+            str(state.get("sales_data", ""))
+        ),
+        "kpis": output_guardrail(
+            str(state.get("kpis", ""))
+        ),
+        "anomalies": output_guardrail(
+            str(state.get("anomalies", ""))
+        ),
+        "report": output_guardrail(
+            str(state.get("report", ""))
+        )
+    }
+
 # ── Supervisor 
 
 def supervisor_node(state: AnalysisState) -> Command[
@@ -85,6 +103,20 @@ def supervisor_node(state: AnalysisState) -> Command[
     }
 
     user_request = state.get('user_request',  _last_user_message(state)) 
+
+    # INPUT GUARDRAIL
+    is_safe, processed_text = input_guardrail(user_request)
+
+    if not is_safe:
+        return Command(
+            update={
+                "messages": [
+                    AIMessage(content=processed_text)
+                ],
+                "current_agent": "END"
+            },
+            goto="__end__"
+        )
 
     prompt = f"""
     Ти Supervisor мультиагентної системи аналізу продажів.
@@ -151,12 +183,20 @@ def supervisor_node(state: AnalysisState) -> Command[
             goto="report_reviewer"
         )
 
-    return Command(
-        update={
-            "current_agent": "END"
-        },
-        goto="__end__"
-    )
+    if "END" in current_agent:
+        sanitized = sanitize_state(state)
+        return Command(
+            update={
+                **sanitized,
+                "messages": [
+                    AIMessage(
+                        content=str(sanitized)
+                    )
+                ],
+                "current_agent": "END"
+            },
+            goto="__end__"
+        )
 
 
 async def data_loader_node(state: AnalysisState):
@@ -415,7 +455,7 @@ graph.add_edge(START, "supervisor")
 
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 
-config = {'configurable': {'thread_id': 'demo-39'}}
+config = {'configurable': {'thread_id': 'demo-40'}}
 
 async def main():
     async with AsyncSqliteSaver.from_conn_string(
