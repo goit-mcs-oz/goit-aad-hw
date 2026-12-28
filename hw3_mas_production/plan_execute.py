@@ -219,7 +219,7 @@ conn = sqlite3.connect('agent_state.db', check_same_thread=False)
 saver = SqliteSaver(conn)
  
 # Компілюємо граф з checkpointer
-app_with_memory = graph.compile(checkpointer=saver)
+plan_execute_agent_with_memory = graph.compile(checkpointer=saver)
 
 # ── Запуск з thread_id ───────────────────────────────────────────
 config = {'configurable': {'thread_id': 'session-007'}}
@@ -228,7 +228,7 @@ config = {'configurable': {'thread_id': 'session-007'}}
 # ── Відновлення стану (після перезапуску програми) ────────────────
 # Той самий thread_id → продовжить з останнього checkpoint
 
-state = app_with_memory.get_state(config)
+state = plan_execute_agent_with_memory.get_state(config)
 """
 config = {'configurable': {'thread_id': 'hitl-demo-41'}}
 

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain.agents import create_agent
 from react_agent import react_agent
-from plan_execute import app_with_memory
+from plan_execute import plan_execute_agent_with_memory
 
 # ── State (з ДЗ1: step_count, trajectory; з ДЗ2: plan, current_step, results) ──
 class MASState(TypedDict):
@@ -108,7 +108,7 @@ def booker_agent(state: MASState) -> dict:
     user_request = _last_user_message(state)
     config = {'configurable': {'thread_id': 'demo-01'}}
 
-    result = app_with_memory.invoke(
+    result = plan_execute_agent_with_memory.invoke(
     {
         'messages': [
              HumanMessage(content=f'{user_request}')
@@ -122,7 +122,7 @@ def booker_agent(state: MASState) -> dict:
     )
 
     # Approve:
-    result = app_with_memory.invoke(Command(resume={'approved': True}), config=config)
+    result = plan_execute_agent_with_memory.invoke(Command(resume={'approved': True}), config=config)
     #print("RESULT Approve:", result)
 
     return {
@@ -157,7 +157,7 @@ def researcher_agent(state: MASState) -> dict:
     user_request = _last_user_message(state)
     config = {'configurable': {'thread_id': 'demo-01'}}
 
-    result = app_with_memory.invoke(
+    result = plan_execute_agent_with_memory.invoke(
     {
         'messages': [
             HumanMessage(content=f'{user_request}')
