@@ -24,6 +24,7 @@ from langchain.agents import create_agent
 
 from react_agent import react_agent
 from plan_execute import build_plan_execute_agent
+from logger import TrajectoryLogger
 
 
 # ==================================================
@@ -59,7 +60,14 @@ plan_execute_agent_with_memory = None
 
 
 # ==================================================
-# 4. STATE
+# 4. TRAJECTORY LOGGER
+# ==================================================
+
+trajectory_logger = None
+
+
+# ==================================================
+# 5. STATE
 # ==================================================
 
 class MASState(TypedDict):
@@ -81,7 +89,7 @@ class MASState(TypedDict):
 
 
 # ==================================================
-# 5. STRUCTURED OUTPUT
+# 6. STRUCTURED OUTPUT
 # ==================================================
 
 class RouteDecision(BaseModel):
@@ -106,7 +114,7 @@ supervisor_llm = llm.with_structured_output(
 
 
 # ==================================================
-# 6. SYSTEM PROMPTS
+# 7. SYSTEM PROMPTS
 # ==================================================
 
 SUPERVISOR_SYSTEM = """
@@ -172,7 +180,7 @@ GENERAL_SYSTEM = """
 
 
 # ==================================================
-# 7. HELPERS
+# 8. HELPERS
 # ==================================================
 
 def last_user_message(state: MASState) -> str:
@@ -199,6 +207,50 @@ def message_content(message) -> str:
     return str(message)
 
 
+def get_final_answer(result: dict) -> str:
+
+    messages = result.get("messages", [])
+
+    if messages:
+        return message_content(messages[-1])
+
+    results = result.get("results", [])
+
+    if results:
+        return str(results[-1])
+
+    return "Не вдалося отримати результат."
+
+
+# ==================================================
+# 9. TOOL CALL EXTRACTION
+# ==================================================
+
+def extract_tool_calls(result: dict) -> list:
+
+    tool_calls = []
+
+    messages = result.get("messages", [])
+
+    for message in messages:
+
+        if not isinstance(message, AIMessage):
+            continue
+
+        for tool in getattr(message, "tool_calls", []) or []:
+
+            tool_calls.append({
+                "name": tool.get("name"),
+                "args": tool.get("args", {}),
+            })
+
+    return tool_calls
+
+
+# ==================================================
+# 10. TRAJECTORY LOGGING
+# ==================================================
+
 def log_step(
     agent: str,
     node: str,
@@ -207,15 +259,52 @@ def log_step(
     tools: list = None,
 ) -> dict:
 
+    global trajectory_logger
+
+    tools = tools or []
+
+    # --------------------------------------------------
+    # STEP NUMBER
+    # --------------------------------------------------
+
+    step_num = (
+        len(trajectory_logger.steps) + 1
+        if trajectory_logger is not None
+        else 1
+    )
+
+    # --------------------------------------------------
+    # LOG TO JSON LOGGER
+    # --------------------------------------------------
+
+    if trajectory_logger is not None:
+
+        trajectory_logger.log_step(
+            step_num=step_num,
+            agent_name=agent,
+            node=node,
+            input_data=action,
+            output_data=output,
+            tool_calls=tools,
+        )
+
+    # --------------------------------------------------
+    # RETURN DATA TO LANGGRAPH STATE
+    # --------------------------------------------------
+
     return {
+        "step": step_num,
         "agent_name": agent,
         "node": node,
         "action": action[:200],
         "output": output[:300],
-        "tools": tools or [],
-        "timestamp": time.time(),
+        "tools": tools,
     }
 
+
+# ==================================================
+# 11. CHILD CONFIG
+# ==================================================
 
 def get_child_config(
     config: RunnableConfig,
@@ -234,23 +323,8 @@ def get_child_config(
     }
 
 
-def get_final_answer(result: dict) -> str:
-
-    messages = result.get("messages", [])
-
-    if messages:
-        return message_content(messages[-1])
-
-    results = result.get("results", [])
-
-    if results:
-        return str(results[-1])
-
-    return "Не вдалося отримати результат."
-
-
 # ==================================================
-# 8. SUPERVISOR NODE
+# 12. SUPERVISOR NODE
 # ==================================================
 
 async def supervisor_node(
@@ -278,6 +352,16 @@ async def supervisor_node(
         decision.reasoning
     )
 
+    trajectory = log_step(
+        agent="supervisor",
+        node="route",
+        action=user_msg,
+        output=(
+            f"-> {decision.action}: "
+            f"{decision.reasoning}"
+        ),
+    )
+
     return {
         "current_agent": decision.action,
 
@@ -286,21 +370,13 @@ async def supervisor_node(
         ) + 1,
 
         "trajectory": [
-            log_step(
-                "supervisor",
-                "route",
-                user_msg,
-                (
-                    f"-> {decision.action}: "
-                    f"{decision.reasoning}"
-                ),
-            )
+            trajectory
         ],
     }
 
 
 # ==================================================
-# 9. ROUTER
+# 13. ROUTER
 # ==================================================
 
 def route(
@@ -333,7 +409,7 @@ def route_after_agent(
 
 
 # ==================================================
-# 10. BOOKER AGENT
+# 14. BOOKER AGENT
 # Plan-and-Execute + HITL
 # ==================================================
 
@@ -352,7 +428,7 @@ async def booker_agent(
 
     child_config = get_child_config(
         config,
-        "booker4"
+        "booker7"
     )
 
     print("\n[BOOKER] Processing request...")
@@ -374,7 +450,7 @@ async def booker_agent(
     }
 
     # --------------------------------------------------
-    # 10.1 CHECK INNER GRAPH STATE
+    # 14.1 CHECK INNER GRAPH STATE
     # --------------------------------------------------
 
     snapshot = (
@@ -394,7 +470,7 @@ async def booker_agent(
             break
 
     # --------------------------------------------------
-    # 10.2 RESUME INNER GRAPH
+    # 14.2 RESUME INNER GRAPH
     # --------------------------------------------------
 
     if pending_interrupt is not None:
@@ -402,9 +478,6 @@ async def booker_agent(
         print(
             "\n[BOOKER] Resuming interrupted Plan-Execute..."
         )
-
-        # Передаємо interrupt внутрішнього графа
-        # у зовнішній MAS.
 
         approval = interrupt(
             pending_interrupt.value
@@ -418,7 +491,7 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # 10.3 FIRST EXECUTION
+    # 14.3 FIRST EXECUTION
     # --------------------------------------------------
 
     else:
@@ -429,7 +502,7 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # 10.4 FORWARD INNER INTERRUPTS
+    # 14.4 FORWARD INNER INTERRUPTS
     # --------------------------------------------------
 
     while result.get("__interrupt__"):
@@ -440,15 +513,9 @@ async def booker_agent(
             "\n[BOOKER] HITL interrupt received."
         )
 
-        # Зупиняємо зовнішній MAS.
-        # Користувач підтверджує операцію через main.
-
         approval = interrupt(
             inner_interrupt.value
         )
-
-        # Після resume зовнішнього MAS
-        # відновлюємо внутрішній граф.
 
         result = await plan_execute_agent_with_memory.ainvoke(
             Command(
@@ -458,19 +525,27 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # 10.5 FINAL RESULT
+    # 14.5 FINAL RESULT
     # --------------------------------------------------
 
     answer = get_final_answer(result)
+
+    tool_calls = extract_tool_calls(result)
 
     print(
         "\n[BOOKER RESULT]:",
         answer
     )
 
+    trajectory = log_step(
+        agent="booker",
+        node="plan_execute",
+        action=user_request,
+        output=answer,
+        tools=tool_calls,
+    )
+
     return {
-        # operator.add автоматично об'єднає списки.
-        # Тому не потрібно додавати state["results"] повторно.
         "results": [
             answer
         ],
@@ -480,18 +555,13 @@ async def booker_agent(
         "completed": True,
 
         "trajectory": [
-            log_step(
-                "booker",
-                "plan_execute",
-                user_request,
-                answer,
-            )
+            trajectory
         ],
     }
 
 
 # ==================================================
-# 11. INFORMER AGENT
+# 15. INFORMER AGENT
 # ReAct + MCP
 # ==================================================
 
@@ -520,6 +590,16 @@ async def informer_agent(
 
     answer = get_final_answer(result)
 
+    tool_calls = extract_tool_calls(result)
+
+    trajectory = log_step(
+        agent="informer",
+        node="react",
+        action=user_request,
+        output=answer,
+        tools=tool_calls,
+    )
+
     return {
         "results": [
             answer
@@ -528,18 +608,13 @@ async def informer_agent(
         "completed": True,
 
         "trajectory": [
-            log_step(
-                "informer",
-                "react",
-                user_request,
-                answer,
-            )
+            trajectory
         ],
     }
 
 
 # ==================================================
-# 12. RESEARCHER AGENT
+# 16. RESEARCHER AGENT
 # Agentic RAG / Plan-Execute
 # ==================================================
 
@@ -558,7 +633,7 @@ async def researcher_agent(
 
     child_config = get_child_config(
         config,
-        "researcher1"
+        "researcher2"
     )
 
     print(
@@ -584,8 +659,9 @@ async def researcher_agent(
         config=child_config,
     )
 
-    # Якщо внутрішній граф викликав HITL,
-    # передаємо переривання зовнішньому MAS.
+    # --------------------------------------------------
+    # HITL: FORWARD INNER INTERRUPTS
+    # --------------------------------------------------
 
     while result.get("__interrupt__"):
 
@@ -602,7 +678,21 @@ async def researcher_agent(
             config=child_config,
         )
 
+    # --------------------------------------------------
+    # FINAL RESULT
+    # --------------------------------------------------
+
     answer = get_final_answer(result)
+
+    tool_calls = extract_tool_calls(result)
+
+    trajectory = log_step(
+        agent="researcher",
+        node="rag",
+        action=user_request,
+        output=answer,
+        tools=tool_calls,
+    )
 
     return {
         "results": [
@@ -612,18 +702,13 @@ async def researcher_agent(
         "completed": True,
 
         "trajectory": [
-            log_step(
-                "researcher",
-                "rag",
-                user_request,
-                answer,
-            )
+            trajectory
         ],
     }
 
 
 # ==================================================
-# 13. GENERAL AGENT
+# 17. GENERAL AGENT
 # ==================================================
 
 general_agent_executor = create_agent(
@@ -652,6 +737,16 @@ async def general_agent(
 
     answer = get_final_answer(result)
 
+    tool_calls = extract_tool_calls(result)
+
+    trajectory = log_step(
+        agent="general",
+        node="general",
+        action=user_request,
+        output=answer,
+        tools=tool_calls,
+    )
+
     return {
         "results": [
             answer
@@ -660,18 +755,13 @@ async def general_agent(
         "completed": True,
 
         "trajectory": [
-            log_step(
-                "general",
-                "general",
-                user_request,
-                answer,
-            )
+            trajectory
         ],
     }
 
 
 # ==================================================
-# 14. BUILD MAS GRAPH
+# 18. BUILD MAS GRAPH
 # ==================================================
 
 g = StateGraph(MASState)
@@ -751,19 +841,20 @@ for agent_name in [
 
 
 # ==================================================
-# 15. ASYNC SQLITE CHECKPOINTER
+# 19. ASYNC SQLITE CHECKPOINTER
 # ==================================================
 
 async def run_mas():
 
     global plan_execute_agent_with_memory
+    global trajectory_logger
 
     async with AsyncSqliteSaver.from_conn_string(
         "agent_state.db"
     ) as saver:
 
         # --------------------------------------------------
-        # 15.1 OUTER MAS
+        # 19.1 OUTER MAS
         # --------------------------------------------------
 
         app = g.compile(
@@ -771,12 +862,8 @@ async def run_mas():
         )
 
         # --------------------------------------------------
-        # 15.2 INNER PLAN-EXECUTE AGENT
+        # 19.2 INNER PLAN-EXECUTE AGENT
         # --------------------------------------------------
-
-        # ВАЖЛИВО:
-        # build_plan_execute_agent є async def.
-        # Обов'язково використовуємо await.
 
         plan_execute_agent_with_memory = (
             await build_plan_execute_agent(
@@ -784,25 +871,31 @@ async def run_mas():
             )
         )
 
+        # --------------------------------------------------
+        # 19.3 INITIALIZE TRAJECTORY LOGGER
+        # --------------------------------------------------
+
+        trajectory_logger = TrajectoryLogger()
+
         print(
             "\nMAS initialized successfully."
         )
 
         # --------------------------------------------------
-        # 15.3 DEMO QUERIES
+        # 19.4 DEMO QUERIES
         # --------------------------------------------------
 
         test_queries = [
 
-            # (
-            #     "1",
-            #     "Яка погода у Києві на 30.12.2026?",
-            # ),
+            (
+                 "1",
+                 "Яка погода у Києві на 30.12.2026?",
+             ),
 
-            # (
-            #     "2",
-            #     "Популярні туристичні місця України",
-            # ),
+             (
+                 "2",
+                 "Популярні туристичні місця України",
+             ),
 
             (
                 "3",
@@ -814,157 +907,175 @@ async def run_mas():
         ]
 
         # --------------------------------------------------
-        # 15.4 EXECUTION
+        # 19.5 EXECUTION
         # --------------------------------------------------
 
-        for tid, query in test_queries:
+        try:
 
-            config: RunnableConfig = {
-                "configurable": {
-                    "thread_id": f"demo-{tid}"
+            for tid, query in test_queries:
+
+                config: RunnableConfig = {
+                    "configurable": {
+                        "thread_id": f"demo-{tid}"
+                    }
                 }
-            }
 
-            initial_state: MASState = {
+                initial_state: MASState = {
 
-                "messages": [
-                    HumanMessage(
-                        content=query
-                    )
-                ],
+                    "messages": [
+                        HumanMessage(
+                            content=query
+                        )
+                    ],
 
-                "current_agent": "",
+                    "current_agent": "",
 
-                "plan": [],
+                    "plan": [],
 
-                "current_step": 0,
+                    "current_step": 0,
 
-                "results": [],
+                    "results": [],
 
-                "step_count": 0,
+                    "step_count": 0,
 
-                "trajectory": [],
+                    "trajectory": [],
 
-                "completed": False,
+                    "completed": False,
 
-                "pending_approval": False,
-            }
-
-            print(
-                "\n" + "=" * 65
-            )
-
-            print(
-                "USER:",
-                query
-            )
-
-            print(
-                "=" * 65
-            )
-
-            # --------------------------------------------------
-            # FIRST MAS INVOCATION
-            # --------------------------------------------------
-
-            result = await app.ainvoke(
-                initial_state,
-                config=config,
-            )
-
-            # --------------------------------------------------
-            # HITL: OUTER MAS
-            # --------------------------------------------------
-
-            while result.get("__interrupt__"):
-
-                interruption = result["__interrupt__"][0]
+                    "pending_approval": False,
+                }
 
                 print(
                     "\n" + "=" * 65
                 )
 
                 print(
-                    "ПОТРІБНЕ ПІДТВЕРДЖЕННЯ"
+                    "USER:",
+                    query
                 )
 
                 print(
                     "=" * 65
                 )
 
-                print(
-                    interruption.value
-                )
-
-                answer = input(
-                    "\nПідтвердити бронювання? (yes/no): "
-                ).strip().lower()
-
-                approved = answer in {
-                    "yes",
-                    "y",
-                    "так",
-                }
-
                 # --------------------------------------------------
-                # RESUME OUTER MAS
+                # FIRST MAS INVOCATION
                 # --------------------------------------------------
 
                 result = await app.ainvoke(
-                    Command(
-                        resume={
-                            "approved": approved
-                        }
-                    ),
+                    initial_state,
                     config=config,
                 )
 
-            # --------------------------------------------------
-            # FINAL RESULT
-            # --------------------------------------------------
+                # --------------------------------------------------
+                # HITL: OUTER MAS
+                # --------------------------------------------------
 
-            print(
-                "\nSELECTED AGENT:"
-            )
+                while result.get("__interrupt__"):
 
-            print(
-                result["current_agent"]
-            )
+                    interruption = result["__interrupt__"][0]
 
-            print(
-                "\nTRAJECTORY:"
-            )
+                    print(
+                        "\n" + "=" * 65
+                    )
 
-            for step in result["trajectory"]:
+                    print(
+                        "ПОТРІБНЕ ПІДТВЕРДЖЕННЯ"
+                    )
+
+                    print(
+                        "=" * 65
+                    )
+
+                    print(
+                        interruption.value
+                    )
+
+                    answer = input(
+                        "\nПідтвердити бронювання? (yes/no): "
+                    ).strip().lower()
+
+                    approved = answer in {
+                        "yes",
+                        "y",
+                        "так",
+                    }
+
+                    # --------------------------------------------------
+                    # RESUME OUTER MAS
+                    # --------------------------------------------------
+
+                    result = await app.ainvoke(
+                        Command(
+                            resume={
+                                "approved": approved
+                            }
+                        ),
+                        config=config,
+                    )
+
+                # --------------------------------------------------
+                # FINAL RESULT
+                # --------------------------------------------------
 
                 print(
-                    f'{step["agent_name"]}: '
-                    f'{step["action"]}'
+                    "\nSELECTED AGENT:"
                 )
 
-            print(
-                "\nPENDING APPROVAL:"
-            )
+                print(
+                    result["current_agent"]
+                )
 
-            print(
-                result["pending_approval"]
-            )
+                print(
+                    "\nTRAJECTORY:"
+                )
 
-            print(
-                "\nFINAL RESULT:"
-            )
+                for step in result["trajectory"]:
 
-            for answer in result["results"]:
+                    print(
+                        f'Step {step.get("step")}: '
+                        f'{step["agent_name"]} | '
+                        f'{step["node"]}: '
+                        f'{step["action"]}'
+                    )
 
-                print(answer)
+                print(
+                    "\nPENDING APPROVAL:"
+                )
 
-            print(
-                "\n" + "=" * 65
-            )
+                print(
+                    result["pending_approval"]
+                )
+
+                print(
+                    "\nFINAL RESULT:"
+                )
+
+                for answer in result["results"]:
+
+                    print(answer)
+
+                print(
+                    "\n" + "=" * 65
+                )
+
+        finally:
+
+            # --------------------------------------------------
+            # 19.6 SAVE TRAJECTORY
+            # --------------------------------------------------
+
+            if trajectory_logger is not None:
+                trajectory_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "mas_trajectory.json"
+                )
+                trajectory_logger.save(trajectory_path)
+
 
 
 # ==================================================
-# 16. MAIN
+# 20. MAIN
 # ==================================================
 
 if __name__ == "__main__":
