@@ -26,6 +26,9 @@ from react_agent import react_agent
 from plan_execute import build_plan_execute_agent
 from logger import TrajectoryLogger
 
+# NEW: Guardrails
+from guardrails import input_guardrail, output_guardrail
+
 
 # ==================================================
 # 1. ENVIRONMENT
@@ -263,19 +266,11 @@ def log_step(
 
     tools = tools or []
 
-    # --------------------------------------------------
-    # STEP NUMBER
-    # --------------------------------------------------
-
     step_num = (
         len(trajectory_logger.steps) + 1
         if trajectory_logger is not None
         else 1
     )
-
-    # --------------------------------------------------
-    # LOG TO JSON LOGGER
-    # --------------------------------------------------
 
     if trajectory_logger is not None:
 
@@ -287,10 +282,6 @@ def log_step(
             output_data=output,
             tool_calls=tools,
         )
-
-    # --------------------------------------------------
-    # RETURN DATA TO LANGGRAPH STATE
-    # --------------------------------------------------
 
     return {
         "step": step_num,
@@ -325,6 +316,7 @@ def get_child_config(
 
 # ==================================================
 # 12. SUPERVISOR NODE
+# Input Guardrail
 # ==================================================
 
 async def supervisor_node(
@@ -333,12 +325,55 @@ async def supervisor_node(
 
     user_msg = last_user_message(state)
 
+    # --------------------------------------------------
+    # INPUT GUARDRAIL
+    # --------------------------------------------------
+
+    is_safe, processed_text = input_guardrail(
+        user_msg
+    )
+
+    if not is_safe:
+
+        print(
+            "\n[INPUT GUARDRAIL] Request blocked."
+        )
+
+        trajectory = log_step(
+            agent="guardrail",
+            node="input_guardrail",
+            action=user_msg,
+            output=processed_text,
+        )
+
+        return {
+            "current_agent": "general",
+
+            "completed": True,
+
+            "step_count": state.get(
+                "step_count", 0
+            ) + 1,
+
+            "results": [
+                processed_text
+            ],
+
+            "trajectory": [
+                trajectory
+            ],
+        }
+
+    # --------------------------------------------------
+    # SUPERVISOR
+    # --------------------------------------------------
+
     decision = await supervisor_llm.ainvoke([
         SystemMessage(
             content=SUPERVISOR_SYSTEM
         ),
         HumanMessage(
-            content=user_msg
+            content=processed_text
         ),
     ])
 
@@ -428,7 +463,7 @@ async def booker_agent(
 
     child_config = get_child_config(
         config,
-        "booker8"
+        "booker9"
     )
 
     print("\n[BOOKER] Processing request...")
@@ -450,7 +485,7 @@ async def booker_agent(
     }
 
     # --------------------------------------------------
-    # 14.1 CHECK INNER GRAPH STATE
+    # CHECK INNER GRAPH STATE
     # --------------------------------------------------
 
     snapshot = (
@@ -470,7 +505,7 @@ async def booker_agent(
             break
 
     # --------------------------------------------------
-    # 14.2 RESUME INNER GRAPH
+    # RESUME INNER GRAPH
     # --------------------------------------------------
 
     if pending_interrupt is not None:
@@ -491,7 +526,7 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # 14.3 FIRST EXECUTION
+    # FIRST EXECUTION
     # --------------------------------------------------
 
     else:
@@ -502,7 +537,7 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # 14.4 FORWARD INNER INTERRUPTS
+    # FORWARD INNER INTERRUPTS
     # --------------------------------------------------
 
     while result.get("__interrupt__"):
@@ -525,10 +560,13 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # 14.5 FINAL RESULT
+    # FINAL RESULT
     # --------------------------------------------------
 
     answer = get_final_answer(result)
+
+    # NEW: OUTPUT GUARDRAIL
+    answer = output_guardrail(answer)
 
     tool_calls = extract_tool_calls(result)
 
@@ -590,6 +628,9 @@ async def informer_agent(
 
     answer = get_final_answer(result)
 
+    # NEW: OUTPUT GUARDRAIL
+    answer = output_guardrail(answer)
+
     tool_calls = extract_tool_calls(result)
 
     trajectory = log_step(
@@ -633,7 +674,7 @@ async def researcher_agent(
 
     child_config = get_child_config(
         config,
-        "researcher3"
+        "researcher4"
     )
 
     print(
@@ -683,6 +724,9 @@ async def researcher_agent(
     # --------------------------------------------------
 
     answer = get_final_answer(result)
+
+    # NEW: OUTPUT GUARDRAIL
+    answer = output_guardrail(answer)
 
     tool_calls = extract_tool_calls(result)
 
@@ -736,6 +780,9 @@ async def general_agent(
     })
 
     answer = get_final_answer(result)
+
+    # NEW: OUTPUT GUARDRAIL
+    answer = output_guardrail(answer)
 
     tool_calls = extract_tool_calls(result)
 
@@ -859,7 +906,7 @@ async def run_mas():
     ) as saver:
 
         # --------------------------------------------------
-        # 19.1 OUTER MAS
+        # OUTER MAS
         # --------------------------------------------------
 
         app = g.compile(
@@ -867,7 +914,7 @@ async def run_mas():
         )
 
         # --------------------------------------------------
-        # 19.2 INNER PLAN-EXECUTE AGENT
+        # INNER PLAN-EXECUTE AGENT
         # --------------------------------------------------
 
         plan_execute_agent_with_memory = (
@@ -877,7 +924,7 @@ async def run_mas():
         )
 
         # --------------------------------------------------
-        # 19.3 INITIALIZE TRAJECTORY LOGGER
+        # INITIALIZE TRAJECTORY LOGGER
         # --------------------------------------------------
 
         trajectory_logger = TrajectoryLogger()
@@ -887,20 +934,20 @@ async def run_mas():
         )
 
         # --------------------------------------------------
-        # 19.4 DEMO QUERIES
+        # DEMO QUERIES
         # --------------------------------------------------
 
         test_queries = [
 
             (
-                 "1",
-                 "Яка погода у Києві на 30.12.2026?",
-             ),
+                "1",
+                "Яка погода у Києві на 30.12.2026?",
+            ),
 
-             (
-                 "2",
-                 "Популярні туристичні місця України",
-             ),
+            (
+                "2",
+                "Популярні туристичні місця України",
+            ),
 
             (
                 "3",
@@ -912,7 +959,7 @@ async def run_mas():
         ]
 
         # --------------------------------------------------
-        # 19.5 EXECUTION
+        # EXECUTION
         # --------------------------------------------------
 
         try:
@@ -1067,16 +1114,19 @@ async def run_mas():
         finally:
 
             # --------------------------------------------------
-            # 19.6 SAVE TRAJECTORY
+            # SAVE TRAJECTORY
             # --------------------------------------------------
 
             if trajectory_logger is not None:
-                trajectory_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "mas_trajectory.json"
-                )
-                trajectory_logger.save(trajectory_path)
 
+                trajectory_path = os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)),
+                    "mas_trajectory.json"
+                )
+
+                trajectory_logger.save(
+                    trajectory_path
+                )
 
 
 # ==================================================
