@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain.agents import create_agent
 from react_agent import react_agent
+from plan_execute import app_with_memory
 
 # ── State (з ДЗ1: step_count, trajectory; з ДЗ2: plan, current_step, results) ──
 class MASState(TypedDict):
@@ -118,13 +119,30 @@ def informer_agent(state: MASState) -> dict:
                 'step_count': 0,
     })
     
-    print(result["messages"][-1].text)
     return {
+            'results': [*state['results'], result["messages"][-1].text],
             'completed': True
         }
 
 def researcher_agent(state: MASState) -> dict:
+    user_request = _last_user_message(state)
+    config = {'configurable': {'thread_id': 'demo-01'}}
+
+    result = app_with_memory.invoke(
+    {
+        'messages': [
+            HumanMessage(content=f'{user_request}')
+            ],
+        'plan': [],
+        'current_step': 0,
+        'results': [],
+        'completed': False,
+    },
+    config=config,
+    )
+    print('result:',result["messages"][-1].text)
     return {
+            'results': [*state['results'], result["messages"][-1].text],
             'completed': True
         }
 
@@ -189,7 +207,7 @@ app = g.compile(checkpointer=saver)
 # ── Демо ──
 if __name__ == "__main__":
     for tid, query in [#('1', 'Яка погода у Києві на 30.12.2026?'),
-                       ('2', 'Пристрій не вмикається після оновлення прошивки'),
+                       ('2', 'Популярні туристичні місця України'),
                        #('3', 'Які правила повернення коштів за невикористаний період?')
                        ]:
         config = {'configurable': {'thread_id': f'demo-{tid}'}}
