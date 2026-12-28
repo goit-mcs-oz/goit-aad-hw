@@ -1,7 +1,9 @@
 
 import os
 import operator
+import asyncio
 
+from pathlib import Path
 from typing import Annotated, TypedDict, Literal
 
 from dotenv import load_dotenv
@@ -15,15 +17,10 @@ from langchain_core.messages import (
 )
 
 from langgraph.graph import StateGraph, START, END
-from langgraph.types import interrupt
+from langgraph.types import interrupt, Command
+from langgraph.checkpoint.memory import InMemorySaver
 
-from knowledge import search_knowledge
-from tools import (
-    book_hotel,
-    get_distance,
-    get_latitude_longitude,
-    get_weather,
-)
+from langchain_mcp_adapters.client import MultiServerMCPClient
 
 
 # ============================================================
@@ -31,15 +28,26 @@ from tools import (
 # ============================================================
 
 class Plan(BaseModel):
-    goal: str = Field(description="Головна ціль задачі")
+
+    goal: str = Field(
+        description="Головна ціль задачі"
+    )
+
     steps: list[str] = Field(
         description="Список кроків для досягнення цілі"
     )
 
 
 class ReplanDecision(BaseModel):
-    action: Literal["continue", "replan", "finish"]
+
+    action: Literal[
+        "continue",
+        "replan",
+        "finish"
+    ]
+
     updated_steps: list[str] | None = None
+
     reasoning: str
 
 
@@ -48,10 +56,15 @@ class ReplanDecision(BaseModel):
 # ============================================================
 
 class PlanExecuteState(TypedDict):
+
     messages: Annotated[list, operator.add]
+
     plan: list[str]
+
     current_step: int
-    results: list[str]
+
+    results: Annotated[list[str], operator.add]
+
     completed: bool
 
 
@@ -64,7 +77,10 @@ load_dotenv()
 api_key = os.getenv("OPENROUTER_API_KEY")
 
 if not api_key:
-    raise ValueError("OPENROUTER_API_KEY не знайдено")
+    raise ValueError(
+        "OPENROUTER_API_KEY не знайдено"
+    )
+
 
 llm = ChatOpenAI(
     model="google/gemini-3.8-flash",
@@ -72,30 +88,22 @@ llm = ChatOpenAI(
     api_key=api_key,
 )
 
+
 planner_llm = llm.with_structured_output(Plan)
-replanner_llm = llm.with_structured_output(ReplanDecision)
+
+replanner_llm = llm.with_structured_output(
+    ReplanDecision
+)
 
 
 # ============================================================
-# 4. TOOLS
+# 4. CONFIGURATION
 # ============================================================
 
-tools = [
-    get_weather,
-    get_latitude_longitude,
-    get_distance,
-    search_knowledge,
-]
-
-all_tools = tools + [book_hotel]
-
-tools_by_name = {
-    tool.name: tool
-    for tool in all_tools
-}
+BASE_DIR = Path(__file__).resolve().parent
 
 RISKY_TOOLS = {
-    book_hotel.name
+    "mcp_book_hotel",
 }
 
 
@@ -103,10 +111,14 @@ RISKY_TOOLS = {
 # 5. HELPERS
 # ============================================================
 
-def get_user_request(state: PlanExecuteState) -> str:
+def get_user_request(
+    state: PlanExecuteState
+) -> str:
+
     """Отримує початковий запит користувача."""
 
     for message in state["messages"]:
+
         if isinstance(message, HumanMessage):
             return str(message.content)
 
@@ -114,69 +126,156 @@ def get_user_request(state: PlanExecuteState) -> str:
 
 
 # ============================================================
-# 6. PLANNER NODE
+# 6. BUILD PLAN EXECUTE AGENT
 # ============================================================
 
-def planner_node(state: PlanExecuteState) -> dict:
+async def build_plan_execute_agent(checkpointer):
 
-    user_request = get_user_request(state)
+    """
+    Асинхронно створює Plan-Execute Agent.
 
-    plan = planner_llm.invoke([
-        SystemMessage(
-            content=(
-                "Ти Planner Agent. "
-                "Створи послідовний план виконання запиту. "
-                "План повинен містити від 2 до 5 конкретних кроків."
-            )
-        ),
-        HumanMessage(content=user_request),
-    ])
+    1. Підключається до MCP Server.
+    2. Завантажує MCP Tools.
+    3. Створює Planner.
+    4. Створює Executor з HITL.
+    5. Створює Replanner.
+    6. Компілює LangGraph з checkpointer.
+    """
 
-    return {
-        "plan": plan.steps,
-        "current_step": 0,
-        "results": [],
-        "completed": False,
-        "messages": [
-            AIMessage(
-                content=f"Створено план:\n{plan.steps}"
-            )
-        ],
+    if checkpointer is None:
+
+        raise ValueError(
+            "Необхідно передати реальний checkpointer."
+        )
+
+    # --------------------------------------------------------
+    # 4.1 MCP CLIENT
+    # --------------------------------------------------------
+
+    client = MultiServerMCPClient(
+        {
+            "support": {
+                "transport": "stdio",
+
+                "command": os.sys.executable,
+
+                "args": [
+                    str(BASE_DIR / "mcp_server.py")
+                ],
+            }
+        }
+    )
+
+    # Асинхронне завантаження MCP Tools
+    all_tools = await client.get_tools()
+
+    print(
+        "Loaded tools:",
+        [tool.name for tool in all_tools]
+    )
+
+    # Індекс інструментів за назвою
+    tools_by_name = {
+        tool.name: tool
+        for tool in all_tools
     }
 
+    # Перевірка наявності ризикового інструмента
+    for risky_tool in RISKY_TOOLS:
 
-# ============================================================
-# 7. EXECUTOR NODE WITH HITL
-# ============================================================
+        if risky_tool not in tools_by_name:
 
-def executor_with_hitl(state: PlanExecuteState) -> dict:
+            raise ValueError(
+                f"Ризиковий MCP Tool {risky_tool} не знайдено. "
+                f"Доступні інструменти: "
+                f"{list(tools_by_name.keys())}"
+            )
 
-    current_step = state["current_step"]
-    plan = state["plan"]
+    # ========================================================
+    # 5. PLANNER NODE
+    # ========================================================
 
-    if current_step >= len(plan):
+    def planner_node(
+        state: PlanExecuteState
+    ) -> dict:
+
+        user_request = get_user_request(state)
+
+        plan = planner_llm.invoke([
+            SystemMessage(
+                content=(
+                    "Ти Planner Agent. "
+                    "Створи послідовний план виконання запиту. "
+                    "План повинен містити від 2 до 5 "
+                    "конкретних кроків."
+                )
+            ),
+
+            HumanMessage(
+                content=user_request
+            ),
+        ])
+
         return {
-            "completed": True,
+            "plan": plan.steps,
+
+            "current_step": 0,
+
+            "results": [],
+
+            "completed": False,
+
+            "messages": [
+                AIMessage(
+                    content=(
+                        f"Створено план:\n{plan.steps}"
+                    )
+                )
+            ],
         }
 
-    step = plan[current_step]
+    # ========================================================
+    # 6. EXECUTOR NODE WITH HITL
+    # ========================================================
 
-    user_request = get_user_request(state)
+    async def executor_with_hitl(
+        state: PlanExecuteState
+    ) -> dict:
 
-    previous_results = "\n".join(state["results"])
+        current_step = state["current_step"]
 
-    messages = [
-        SystemMessage(
-            content=(
-                "Ти Executor Agent. "
-                "Виконуй поточний крок плану. "
-                "Використовуй доступні tools, якщо вони потрібні. "
-                "Не вигадуй результати виконання інструментів. "
-                "Для бронювання готелю використовуй book_hotel."
-            )
-        ),
-        HumanMessage(
-            content=f"""
+        plan = state["plan"]
+
+        if current_step >= len(plan):
+
+            return {
+                "completed": True,
+            }
+
+        step = plan[current_step]
+
+        user_request = get_user_request(state)
+
+        previous_results = "\n".join(
+            state["results"]
+        )
+
+        messages = [
+            SystemMessage(
+                content=(
+                    "Ти Executor Agent. "
+                    "Виконуй поточний крок плану. "
+                    "Використовуй доступні tools, "
+                    "якщо вони потрібні. "
+                    "Не вигадуй результати виконання інструментів. "
+                    "Для бронювання готелю використовуй "
+                    "mcp_book_hotel. "
+                    "Не виконуй ризикові дії без виклику tool."
+                )
+            ),
+
+            HumanMessage(
+                content=f"""
 Початковий запит:
 {user_request}
 
@@ -188,115 +287,152 @@ def executor_with_hitl(state: PlanExecuteState) -> dict:
 
 Виконай поточний крок.
 """
-        ),
-    ]
-
-    response = llm.bind_tools(all_tools).invoke(messages)
-
-    step_results = []
-
-    # --------------------------------------------------------
-    # Виконання tool calls
-    # --------------------------------------------------------
-
-    for tool_call in response.tool_calls:
-
-        tool_name = tool_call["name"]
-        tool_args = tool_call["args"]
-
-        tool = tools_by_name.get(tool_name)
-
-        if tool is None:
-            step_results.append(
-                f"Tool {tool_name} не знайдено"
-            )
-            continue
+            ),
+        ]
 
         # ----------------------------------------------------
-        # HITL: підтвердження ризикової операції
+        # LLM TOOL CALLING
         # ----------------------------------------------------
 
-        if tool_name in RISKY_TOOLS:
+        response = llm.bind_tools(
+            all_tools
+        ).invoke(messages)
 
-            approval = interrupt({
-                "action": tool_name,
-                "args": tool_args,
-                "message": (
-                    "Потрібне підтвердження перед бронюванням готелю."
-                ),
-            })
+        step_results = []
 
-            if (
-                not isinstance(approval, dict)
-                or approval.get("approved") is not True
-            ):
+        # ----------------------------------------------------
+        # EXECUTE TOOL CALLS
+        # ----------------------------------------------------
+
+        for tool_call in response.tool_calls:
+
+            tool_name = tool_call["name"]
+
+            tool_args = tool_call["args"]
+
+            tool = tools_by_name.get(tool_name)
+
+            if tool is None:
+
                 step_results.append(
-                    "Бронювання скасовано користувачем."
+                    f"Tool {tool_name} не знайдено"
                 )
+
                 continue
 
+            # ------------------------------------------------
+            # HITL: CONFIRM RISKY ACTION
+            # ------------------------------------------------
+
+            if tool_name in RISKY_TOOLS:
+
+                approval = interrupt({
+                    "action": tool_name,
+
+                    "args": tool_args,
+
+                    "message": (
+                        "Потрібне підтвердження "
+                        "перед бронюванням готелю."
+                    ),
+                })
+
+                if (
+                    not isinstance(approval, dict)
+                    or approval.get("approved") is not True
+                ):
+
+                    step_results.append(
+                        "Бронювання скасовано користувачем."
+                    )
+
+                    continue
+
+            # ------------------------------------------------
+            # ASYNC TOOL EXECUTION
+            # ------------------------------------------------
+
+            try:
+
+                tool_result = await tool.ainvoke(
+                    tool_args
+                )
+
+                step_results.append(
+                    f"{tool_name}: {tool_result}"
+                )
+
+            except Exception as e:
+
+                step_results.append(
+                    f"Помилка виконання {tool_name}: {str(e)}"
+                )
+
         # ----------------------------------------------------
-        # Виконання tool
+        # NO TOOL CALLS
         # ----------------------------------------------------
 
-        try:
-            tool_result = tool.invoke(tool_args)
+        if not response.tool_calls:
 
             step_results.append(
-                f"{tool_name}: {tool_result}"
+                str(response.content)
             )
 
-        except Exception as e:
-            step_results.append(
-                f"Помилка виконання {tool_name}: {str(e)}"
-            )
+        result_text = "\n".join(step_results)
 
-    # --------------------------------------------------------
-    # Якщо LLM не викликав tools
-    # --------------------------------------------------------
-
-    if not response.tool_calls:
-        step_results.append(str(response.content))
-
-    result_text = "\n".join(step_results)
-
-    return {
-        "current_step": current_step + 1,
-        "results": [result_text],
-        "messages": [
-            AIMessage(
-                content=f"Результат кроку {current_step + 1}:\n{result_text}"
-            )
-        ],
-    }
-
-
-# ============================================================
-# 8. REPLANNER NODE
-# ============================================================
-
-def replanner_node(state: PlanExecuteState) -> dict:
-
-    if state["current_step"] >= len(state["plan"]):
         return {
-            "completed": True,
+            "current_step": current_step + 1,
+
+            "results": [
+                result_text
+            ],
+
             "messages": [
-                AIMessage(content="План виконано.")
+                AIMessage(
+                    content=(
+                        f"Результат кроку "
+                        f"{current_step + 1}:\n"
+                        f"{result_text}"
+                    )
+                )
             ],
         }
 
-    user_request = get_user_request(state)
+    # ========================================================
+    # 7. REPLANNER NODE
+    # ========================================================
 
-    decision = replanner_llm.invoke([
-        SystemMessage(
-            content=(
-                "Ти Replanner Agent. "
-                "Проаналізуй виконані кроки та виріши, "
-                "чи потрібно продовжити, змінити план або завершити."
-            )
-        ),
-        HumanMessage(
-            content=f"""
+    def replanner_node(
+        state: PlanExecuteState
+    ) -> dict:
+
+        if state["current_step"] >= len(state["plan"]):
+
+            return {
+                "completed": True,
+
+                "messages": [
+                    AIMessage(
+                        content="План виконано."
+                    )
+                ],
+            }
+
+        user_request = get_user_request(state)
+
+        decision = replanner_llm.invoke([
+
+            SystemMessage(
+                content=(
+                    "Ти Replanner Agent. "
+                    "Проаналізуй виконані кроки та виріши, "
+                    "чи потрібно продовжити, змінити план "
+                    "або завершити роботу."
+                )
+            ),
+
+            HumanMessage(
+                content=f"""
 Початковий запит:
 {user_request}
 
@@ -310,111 +446,272 @@ def replanner_node(state: PlanExecuteState) -> dict:
 {state["results"]}
 
 Обери дію:
+
 - continue: продовжити поточний план;
 - replan: створити новий план;
 - finish: завершити роботу.
 """
-        ),
-    ])
+            ),
+        ])
 
-    if decision.action == "finish":
-        return {
-            "completed": True,
-            "messages": [
-                AIMessage(
-                    content=f"Завершено: {decision.reasoning}"
-                )
-            ],
-        }
+        # ----------------------------------------------------
+        # FINISH
+        # ----------------------------------------------------
 
-    if decision.action == "replan":
+        if decision.action == "finish":
 
-        if not decision.updated_steps:
             return {
                 "completed": True,
+
                 "messages": [
                     AIMessage(
-                        content="Новий план не містить кроків."
+                        content=(
+                            f"Завершено: "
+                            f"{decision.reasoning}"
+                        )
                     )
                 ],
             }
 
+        # ----------------------------------------------------
+        # REPLAN
+        # ----------------------------------------------------
+
+        if decision.action == "replan":
+
+            if not decision.updated_steps:
+
+                return {
+                    "completed": True,
+
+                    "messages": [
+                        AIMessage(
+                            content=(
+                                "Новий план не містить кроків."
+                            )
+                        )
+                    ],
+                }
+
+            return {
+                "plan": decision.updated_steps,
+
+                "current_step": 0,
+
+                "messages": [
+                    AIMessage(
+                        content=(
+                            f"План оновлено: "
+                            f"{decision.updated_steps}"
+                        )
+                    )
+                ],
+            }
+
+        # ----------------------------------------------------
+        # CONTINUE
+        # ----------------------------------------------------
+
         return {
-            "plan": decision.updated_steps,
-            "current_step": 0,
             "messages": [
                 AIMessage(
                     content=(
-                        f"План оновлено: {decision.updated_steps}"
+                        f"Продовжую виконання: "
+                        f"{decision.reasoning}"
                     )
                 )
             ],
         }
 
-    return {
-        "messages": [
-            AIMessage(
-                content=f"Продовжую виконання: {decision.reasoning}"
-            )
-        ],
-    }
+    # ========================================================
+    # 8. ROUTING
+    # ========================================================
 
+    def should_end(
+        state: PlanExecuteState
+    ):
 
-# ============================================================
-# 9. ROUTING
-# ============================================================
+        if state["completed"]:
 
-def should_end(state: PlanExecuteState):
+            return END
 
-    if state["completed"]:
-        return END
+        if state["current_step"] >= len(state["plan"]):
 
-    if state["current_step"] >= len(state["plan"]):
-        return END
+            return END
 
-    return "executor"
+        return "executor"
 
+    # ========================================================
+    # 9. GRAPH
+    # ========================================================
 
-# ============================================================
-# 10. GRAPH
-# ============================================================
+    graph = StateGraph(
+        PlanExecuteState
+    )
 
-graph = StateGraph(PlanExecuteState)
+    graph.add_node(
+        "planner",
+        planner_node
+    )
 
-graph.add_node("planner", planner_node)
-graph.add_node("executor", executor_with_hitl)
-graph.add_node("replanner", replanner_node)
+    graph.add_node(
+        "executor",
+        executor_with_hitl
+    )
 
-graph.add_edge(START, "planner")
-graph.add_edge("planner", "executor")
-graph.add_edge("executor", "replanner")
+    graph.add_node(
+        "replanner",
+        replanner_node
+    )
 
-graph.add_conditional_edges(
-    "replanner",
-    should_end,
-    {
-        "executor": "executor",
-        END: END,
-    },
-)
+    graph.add_edge(
+        START,
+        "planner"
+    )
 
+    graph.add_edge(
+        "planner",
+        "executor"
+    )
 
-# ============================================================
-# 11. BUILD AGENT WITH CHECKPOINTER
-# ============================================================
+    graph.add_edge(
+        "executor",
+        "replanner"
+    )
 
-def build_plan_execute_agent(checkpointer):
+    graph.add_conditional_edges(
+        "replanner",
+        should_end,
+        {
+            "executor": "executor",
+            END: END,
+        },
+    )
 
-    """
-    Створює Plan-Execute Agent з підтримкою checkpointing
-    та HITL через interrupt().
-    """
+    # ========================================================
+    # 10. COMPILE GRAPH
+    # ========================================================
 
-    if checkpointer is None:
-        raise ValueError(
-            "Необхідно передати реальний checkpointer."
-        )
-
-    return graph.compile(
+    agent = graph.compile(
         checkpointer=checkpointer
     )
+
+    return agent
+
+
+# ============================================================
+# 11. MAIN
+# ============================================================
+
+async def main():
+
+    # --------------------------------------------------------
+    # CHECKPOINTER
+    # --------------------------------------------------------
+
+    checkpointer = InMemorySaver()
+
+    # --------------------------------------------------------
+    # BUILD AGENT
+    # --------------------------------------------------------
+
+    agent = await build_plan_execute_agent(
+        checkpointer
+    )
+
+    # --------------------------------------------------------
+    # CONFIG
+    # --------------------------------------------------------
+
+    config = {
+        "configurable": {
+            "thread_id": "travel_agent_001"
+        }
+    }
+
+    # --------------------------------------------------------
+    # USER REQUEST
+    # --------------------------------------------------------
+
+    user_request = input(
+        "Введіть запит: "
+    )
+
+    initial_state = {
+        "messages": [
+            HumanMessage(
+                content=user_request
+            )
+        ],
+
+        "plan": [],
+
+        "current_step": 0,
+
+        "results": [],
+
+        "completed": False,
+    }
+
+    # --------------------------------------------------------
+    # FIRST INVOCATION
+    # --------------------------------------------------------
+
+    result = await agent.ainvoke(
+        initial_state,
+        config=config
+    )
+
+    # --------------------------------------------------------
+    # HITL RESUME
+    # --------------------------------------------------------
+
+    while result.get("__interrupt__"):
+
+        for interruption in result["__interrupt__"]:
+
+            print("\nПотрібне підтвердження:")
+
+            print(
+                interruption.value
+            )
+
+            answer = input(
+                "\nПідтвердити операцію? (yes/no): "
+            ).strip().lower()
+
+            approved = answer in {
+                "yes",
+                "y",
+                "так",
+            }
+
+            result = await agent.ainvoke(
+                Command(
+                    resume={
+                        "approved": approved
+                    }
+                ),
+                config=config
+            )
+
+    # --------------------------------------------------------
+    # FINAL RESULT
+    # --------------------------------------------------------
+
+    print("\n========== FINAL RESULT ==========")
+
+    for message in result["messages"]:
+
+        if isinstance(message, AIMessage):
+
+            print(message.content)
+
+
+# ============================================================
+# 12. APPLICATION ENTRY POINT
+# ============================================================
+
+if __name__ == "__main__":
+
+    asyncio.run(main())

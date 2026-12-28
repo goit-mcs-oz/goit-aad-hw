@@ -6,17 +6,21 @@ import time
 
 from typing import Annotated, Literal, TypedDict
 
-from langgraph.types import Command, interrupt
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
-from langchain_openai import ChatOpenAI
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.runnables import RunnableConfig
-from langchain.agents import create_agent
-
+from langgraph.types import Command, interrupt
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import (
+    HumanMessage,
+    AIMessage,
+    SystemMessage,
+)
+from langchain_core.runnables import RunnableConfig
+from langchain.agents import create_agent
 
 from react_agent import react_agent
 from plan_execute import build_plan_execute_agent
@@ -31,7 +35,9 @@ load_dotenv()
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 
 if not API_KEY:
-    raise ValueError("OPENROUTER_API_KEY не знайдено у .env")
+    raise ValueError(
+        "OPENROUTER_API_KEY не знайдено у .env"
+    )
 
 
 # ==================================================
@@ -49,9 +55,6 @@ llm = ChatOpenAI(
 # 3. PLAN-EXECUTE AGENT
 # ==================================================
 
-# Ініціалізується всередині run_mas()
-# тим самим AsyncSqliteSaver, що й зовнішній MAS.
-
 plan_execute_agent_with_memory = None
 
 
@@ -67,7 +70,7 @@ class MASState(TypedDict):
 
     plan: list[str]
     current_step: int
-    results: list[str]
+    results: Annotated[list[str], operator.add]
 
     step_count: int
 
@@ -97,7 +100,9 @@ class RouteDecision(BaseModel):
     )
 
 
-supervisor_llm = llm.with_structured_output(RouteDecision)
+supervisor_llm = llm.with_structured_output(
+    RouteDecision
+)
 
 
 # ==================================================
@@ -118,7 +123,7 @@ SUPERVISOR_SYSTEM = """
    - інформація про місця.
 
 2. booker:
-   - бронювання готелів;
+   - бронювання готелів.
 
 3. researcher:
    - довідкові питання про подорожі;
@@ -131,7 +136,14 @@ SUPERVISOR_SYSTEM = """
    - загальні питання;
    - нерозпізнані запити.
 
-Поверни RouteDecision.
+Правила маршрутизації:
+
+- Якщо користувач прямо просить забронювати готель,
+  вибирай booker.
+- Якщо користувач надає фіксовані параметри бронювання,
+  не направляй запит до researcher або informer.
+- Не виконуй бронювання самостійно.
+- Поверни RouteDecision.
 """
 
 
@@ -145,7 +157,7 @@ INFORMER_SYSTEM = """
 3. Якщо запит містить декілька питань,
    не пропускай жодного.
 4. Використовуй доступні MCP tools
-   для отримання актуальної інформації.
+   для отримання інформації.
 5. Не вигадуй дані.
 6. Якщо інформації недостатньо, повідом про це.
 """
@@ -168,7 +180,7 @@ def last_user_message(state: MASState) -> str:
     for message in reversed(state["messages"]):
 
         if isinstance(message, HumanMessage):
-            return message.content
+            return str(message.content)
 
     return ""
 
@@ -178,7 +190,11 @@ def message_content(message) -> str:
     content = getattr(message, "content", None)
 
     if content is not None:
-        return content if isinstance(content, str) else str(content)
+        return (
+            content
+            if isinstance(content, str)
+            else str(content)
+        )
 
     return str(message)
 
@@ -207,7 +223,8 @@ def get_child_config(
 ) -> RunnableConfig:
 
     parent_thread_id = (
-        config.get("configurable", {}).get("thread_id", "demo-01")
+        config.get("configurable", {})
+        .get("thread_id", "demo-01")
     )
 
     return {
@@ -217,33 +234,66 @@ def get_child_config(
     }
 
 
+def get_final_answer(result: dict) -> str:
+
+    messages = result.get("messages", [])
+
+    if messages:
+        return message_content(messages[-1])
+
+    results = result.get("results", [])
+
+    if results:
+        return str(results[-1])
+
+    return "Не вдалося отримати результат."
+
+
 # ==================================================
 # 8. SUPERVISOR NODE
 # ==================================================
 
-async def supervisor_node(state: MASState) -> dict:
+async def supervisor_node(
+    state: MASState,
+) -> dict:
 
     user_msg = last_user_message(state)
 
     decision = await supervisor_llm.ainvoke([
-        SystemMessage(content=SUPERVISOR_SYSTEM),
-        HumanMessage(content=user_msg),
+        SystemMessage(
+            content=SUPERVISOR_SYSTEM
+        ),
+        HumanMessage(
+            content=user_msg
+        ),
     ])
 
-    print("\nSupervisor decision:", decision.action)
-    print("Reasoning:", decision.reasoning)
+    print(
+        "\nSupervisor decision:",
+        decision.action
+    )
+
+    print(
+        "Reasoning:",
+        decision.reasoning
+    )
 
     return {
         "current_agent": decision.action,
 
-        "step_count": state.get("step_count", 0) + 1,
+        "step_count": state.get(
+            "step_count", 0
+        ) + 1,
 
         "trajectory": [
             log_step(
                 "supervisor",
                 "route",
                 user_msg,
-                f"-> {decision.action}: {decision.reasoning}",
+                (
+                    f"-> {decision.action}: "
+                    f"{decision.reasoning}"
+                ),
             )
         ],
     }
@@ -264,12 +314,17 @@ def route(
 ]:
 
     if state.get("completed", False):
-        return "__end__"
+        return END
 
-    return state.get("current_agent", "general")
+    return state.get(
+        "current_agent",
+        "general"
+    )
 
 
-def route_after_agent(state: MASState):
+def route_after_agent(
+    state: MASState,
+):
 
     if state.get("completed", False):
         return END
@@ -279,7 +334,7 @@ def route_after_agent(state: MASState):
 
 # ==================================================
 # 10. BOOKER AGENT
-# Plan-and-Execute + HITL bridge
+# Plan-and-Execute + HITL
 # ==================================================
 
 async def booker_agent(
@@ -287,31 +342,45 @@ async def booker_agent(
     config: RunnableConfig,
 ) -> dict:
 
-    global plan_execute_agent_with_memory
+    if plan_execute_agent_with_memory is None:
+
+        raise RuntimeError(
+            "Plan-Execute Agent не ініціалізований."
+        )
 
     user_request = last_user_message(state)
 
-    # Окремий thread_id внутрішнього графа
-    child_config = get_child_config(config, "booker1")
+    child_config = get_child_config(
+        config,
+        "booker4"
+    )
 
     print("\n[BOOKER] Processing request...")
 
     initial_state = {
         "messages": [
-            HumanMessage(content=user_request)
+            HumanMessage(
+                content=user_request
+            )
         ],
+
         "plan": [],
+
         "current_step": 0,
+
         "results": [],
+
         "completed": False,
     }
 
     # --------------------------------------------------
-    # Перевіряємо, чи внутрішній граф вже очікує resume
+    # 10.1 CHECK INNER GRAPH STATE
     # --------------------------------------------------
 
-    snapshot = await plan_execute_agent_with_memory.aget_state(
-        child_config
+    snapshot = (
+        await plan_execute_agent_with_memory.aget_state(
+            child_config
+        )
     )
 
     pending_interrupt = None
@@ -319,26 +388,37 @@ async def booker_agent(
     for task in snapshot.tasks:
 
         if task.interrupts:
+
             pending_interrupt = task.interrupts[0]
+
             break
 
     # --------------------------------------------------
-    # Випадок 1: внутрішній граф вже зупинений на HITL
+    # 10.2 RESUME INNER GRAPH
     # --------------------------------------------------
 
     if pending_interrupt is not None:
 
-        # Передаємо interrupt внутрішнього графа назовні
-        approval = interrupt(pending_interrupt.value)
+        print(
+            "\n[BOOKER] Resuming interrupted Plan-Execute..."
+        )
 
-        # Відновлюємо внутрішній граф
+        # Передаємо interrupt внутрішнього графа
+        # у зовнішній MAS.
+
+        approval = interrupt(
+            pending_interrupt.value
+        )
+
         result = await plan_execute_agent_with_memory.ainvoke(
-            Command(resume=approval),
+            Command(
+                resume=approval
+            ),
             config=child_config,
         )
 
     # --------------------------------------------------
-    # Випадок 2: перший запуск внутрішнього графа
+    # 10.3 FIRST EXECUTION
     # --------------------------------------------------
 
     else:
@@ -349,41 +429,50 @@ async def booker_agent(
         )
 
     # --------------------------------------------------
-    # Якщо внутрішній граф знову викликав interrupt,
-    # передаємо його зовнішньому MAS
+    # 10.4 FORWARD INNER INTERRUPTS
     # --------------------------------------------------
 
     while result.get("__interrupt__"):
 
         inner_interrupt = result["__interrupt__"][0]
 
-        # Зупиняємо зовнішній MAS
-        approval = interrupt(inner_interrupt.value)
+        print(
+            "\n[BOOKER] HITL interrupt received."
+        )
 
-        # Після resume відновлюємо внутрішній граф
+        # Зупиняємо зовнішній MAS.
+        # Користувач підтверджує операцію через main.
+
+        approval = interrupt(
+            inner_interrupt.value
+        )
+
+        # Після resume зовнішнього MAS
+        # відновлюємо внутрішній граф.
+
         result = await plan_execute_agent_with_memory.ainvoke(
-            Command(resume=approval),
+            Command(
+                resume=approval
+            ),
             config=child_config,
         )
 
     # --------------------------------------------------
-    # Фінальний результат
+    # 10.5 FINAL RESULT
     # --------------------------------------------------
 
-    messages = result.get("messages", [])
+    answer = get_final_answer(result)
 
-    answer = (
-        message_content(messages[-1])
-        if messages
-        else "Не вдалося отримати результат бронювання."
+    print(
+        "\n[BOOKER RESULT]:",
+        answer
     )
 
-    print("\n[BOOKER RESULT]:", answer)
-
     return {
+        # operator.add автоматично об'єднає списки.
+        # Тому не потрібно додавати state["results"] повторно.
         "results": [
-            *state.get("results", []),
-            answer,
+            answer
         ],
 
         "pending_approval": False,
@@ -406,30 +495,34 @@ async def booker_agent(
 # ReAct + MCP
 # ==================================================
 
-async def informer_agent(state: MASState) -> dict:
+async def informer_agent(
+    state: MASState,
+) -> dict:
 
     user_request = last_user_message(state)
 
-    print("\n[INFORMER] Processing request...")
-
-    result = await react_agent.ainvoke(
-        {
-            "messages": [
-                SystemMessage(content=INFORMER_SYSTEM),
-                HumanMessage(content=user_request),
-            ],
-            "step_count": 0,
-        }
+    print(
+        "\n[INFORMER] Processing request..."
     )
 
-    answer = message_content(
-        result["messages"][-1]
-    )
+    result = await react_agent.ainvoke({
+        "messages": [
+            SystemMessage(
+                content=INFORMER_SYSTEM
+            ),
+            HumanMessage(
+                content=user_request
+            ),
+        ],
+
+        "step_count": 0,
+    })
+
+    answer = get_final_answer(result)
 
     return {
         "results": [
-            *state.get("results", []),
-            answer,
+            answer
         ],
 
         "completed": True,
@@ -447,7 +540,7 @@ async def informer_agent(state: MASState) -> dict:
 
 # ==================================================
 # 12. RESEARCHER AGENT
-# Agentic RAG
+# Agentic RAG / Plan-Execute
 # ==================================================
 
 async def researcher_agent(
@@ -455,44 +548,65 @@ async def researcher_agent(
     config: RunnableConfig,
 ) -> dict:
 
-    global plan_execute_agent_with_memory
+    if plan_execute_agent_with_memory is None:
+
+        raise RuntimeError(
+            "Plan-Execute Agent не ініціалізований."
+        )
 
     user_request = last_user_message(state)
 
-    # Окремий thread_id для researcher
-    child_config = get_child_config(config, "researcher")
+    child_config = get_child_config(
+        config,
+        "researcher1"
+    )
 
-    print("\n[RESEARCHER] Processing request...")
-
-    # Тут використовується наявний Plan-Execute граф.
-    # Якщо маєш окремий Agentic RAG граф,
-    # заміни його тут на відповідний .ainvoke().
+    print(
+        "\n[RESEARCHER] Processing request..."
+    )
 
     result = await plan_execute_agent_with_memory.ainvoke(
         {
             "messages": [
-                HumanMessage(content=user_request)
+                HumanMessage(
+                    content=user_request
+                )
             ],
+
             "plan": [],
+
             "current_step": 0,
+
             "results": [],
+
             "completed": False,
         },
         config=child_config,
     )
 
-    messages = result.get("messages", [])
+    # Якщо внутрішній граф викликав HITL,
+    # передаємо переривання зовнішньому MAS.
 
-    answer = (
-        message_content(messages[-1])
-        if messages
-        else "Не вдалося отримати відповідь."
-    )
+    while result.get("__interrupt__"):
+
+        inner_interrupt = result["__interrupt__"][0]
+
+        approval = interrupt(
+            inner_interrupt.value
+        )
+
+        result = await plan_execute_agent_with_memory.ainvoke(
+            Command(
+                resume=approval
+            ),
+            config=child_config,
+        )
+
+    answer = get_final_answer(result)
 
     return {
         "results": [
-            *state.get("results", []),
-            answer,
+            answer
         ],
 
         "completed": True,
@@ -512,33 +626,35 @@ async def researcher_agent(
 # 13. GENERAL AGENT
 # ==================================================
 
-async def general_agent(state: MASState) -> dict:
+general_agent_executor = create_agent(
+    model=llm,
+    system_prompt=GENERAL_SYSTEM,
+)
+
+
+async def general_agent(
+    state: MASState,
+) -> dict:
 
     user_request = last_user_message(state)
 
-    print("\n[GENERAL] Processing request...")
-
-    agent = create_agent(
-        model=llm,
-        system_prompt=GENERAL_SYSTEM,
+    print(
+        "\n[GENERAL] Processing request..."
     )
 
-    result = await agent.ainvoke(
-        {
-            "messages": [
-                HumanMessage(content=user_request)
-            ]
-        }
-    )
+    result = await general_agent_executor.ainvoke({
+        "messages": [
+            HumanMessage(
+                content=user_request
+            )
+        ]
+    })
 
-    answer = message_content(
-        result["messages"][-1]
-    )
+    answer = get_final_answer(result)
 
     return {
         "results": [
-            *state.get("results", []),
-            answer,
+            answer
         ],
 
         "completed": True,
@@ -560,16 +676,45 @@ async def general_agent(state: MASState) -> dict:
 
 g = StateGraph(MASState)
 
-g.add_node("supervisor", supervisor_node)
-g.add_node("booker", booker_agent)
-g.add_node("informer", informer_agent)
-g.add_node("researcher", researcher_agent)
-g.add_node("general", general_agent)
+g.add_node(
+    "supervisor",
+    supervisor_node
+)
+
+g.add_node(
+    "booker",
+    booker_agent
+)
+
+g.add_node(
+    "informer",
+    informer_agent
+)
+
+g.add_node(
+    "researcher",
+    researcher_agent
+)
+
+g.add_node(
+    "general",
+    general_agent
+)
+
+
+# --------------------------------------------------
+# START
+# --------------------------------------------------
 
 g.add_edge(
     START,
-    "supervisor",
+    "supervisor"
 )
+
+
+# --------------------------------------------------
+# SUPERVISOR ROUTING
+# --------------------------------------------------
 
 g.add_conditional_edges(
     "supervisor",
@@ -579,9 +724,14 @@ g.add_conditional_edges(
         "informer": "informer",
         "researcher": "researcher",
         "general": "general",
-        "__end__": END,
+        END: END,
     },
 )
+
+
+# --------------------------------------------------
+# AGENT ROUTING
+# --------------------------------------------------
 
 for agent_name in [
     "booker",
@@ -612,45 +762,60 @@ async def run_mas():
         "agent_state.db"
     ) as saver:
 
-        # Зовнішній MAS
+        # --------------------------------------------------
+        # 15.1 OUTER MAS
+        # --------------------------------------------------
+
         app = g.compile(
             checkpointer=saver
         )
 
-        # Внутрішній Plan-Execute Agent
+        # --------------------------------------------------
+        # 15.2 INNER PLAN-EXECUTE AGENT
+        # --------------------------------------------------
+
+        # ВАЖЛИВО:
+        # build_plan_execute_agent є async def.
+        # Обов'язково використовуємо await.
+
         plan_execute_agent_with_memory = (
-            build_plan_execute_agent(saver)
+            await build_plan_execute_agent(
+                saver
+            )
         )
 
-        # ==========================================
-        # DEMO QUERIES
-        # ==========================================
+        print(
+            "\nMAS initialized successfully."
+        )
+
+        # --------------------------------------------------
+        # 15.3 DEMO QUERIES
+        # --------------------------------------------------
 
         test_queries = [
 
-            (
-                 "1",
-                 "Яка погода у Києві на 30.12.2026?",
-            ),
+            # (
+            #     "1",
+            #     "Яка погода у Києві на 30.12.2026?",
+            # ),
 
             # (
             #     "2",
-            #    "Популярні туристичні місця України",
-            #),
-            
-            #(
-            #    "3",
-            #    "Виконай бронювання Hilton на 31.12.2026, "
-            #    "3 ночі, загальна вартість 300 EUR. "
-            #    "Одразу перейти до бронювання з фіксованими "
-            #    "параметрами з відповідним інструментом",
-            #)
-            
+            #     "Популярні туристичні місця України",
+            # ),
+
+            (
+                "3",
+                "Виконай бронювання Hilton на 31.12.2026, "
+                "3 ночі, загальна вартість 300 EUR. "
+                "Одразу перейти до бронювання з фіксованими "
+                "параметрами з відповідним інструментом",
+            ),
         ]
 
-        # ==========================================
-        # EXECUTION
-        # ==========================================
+        # --------------------------------------------------
+        # 15.4 EXECUTION
+        # --------------------------------------------------
 
         for tid, query in test_queries:
 
@@ -663,57 +828,88 @@ async def run_mas():
             initial_state: MASState = {
 
                 "messages": [
-                    HumanMessage(content=query)
+                    HumanMessage(
+                        content=query
+                    )
                 ],
 
                 "current_agent": "",
 
                 "plan": [],
+
                 "current_step": 0,
+
                 "results": [],
 
                 "step_count": 0,
+
                 "trajectory": [],
 
                 "completed": False,
+
                 "pending_approval": False,
             }
 
-            print("\n" + "=" * 65)
-            print("USER:", query)
-            print("=" * 65)
+            print(
+                "\n" + "=" * 65
+            )
 
-            # --------------------------------------
-            # Перший запуск MAS
-            # --------------------------------------
+            print(
+                "USER:",
+                query
+            )
+
+            print(
+                "=" * 65
+            )
+
+            # --------------------------------------------------
+            # FIRST MAS INVOCATION
+            # --------------------------------------------------
 
             result = await app.ainvoke(
                 initial_state,
                 config=config,
             )
 
-            # --------------------------------------
-            # HITL: очікування підтвердження
-            # --------------------------------------
+            # --------------------------------------------------
+            # HITL: OUTER MAS
+            # --------------------------------------------------
 
             while result.get("__interrupt__"):
 
                 interruption = result["__interrupt__"][0]
 
-                print("\n" + "=" * 65)
-                print("ПОТРІБНЕ ПІДТВЕРДЖЕННЯ")
-                print("=" * 65)
+                print(
+                    "\n" + "=" * 65
+                )
 
-                print(interruption.value)
+                print(
+                    "ПОТРІБНЕ ПІДТВЕРДЖЕННЯ"
+                )
+
+                print(
+                    "=" * 65
+                )
+
+                print(
+                    interruption.value
+                )
 
                 answer = input(
                     "\nПідтвердити бронювання? (yes/no): "
                 ).strip().lower()
 
-                approved = answer in ("yes", "y", "так")
+                approved = answer in {
+                    "yes",
+                    "y",
+                    "так",
+                }
 
-                # Resume зовнішнього MAS.
-                # Booker сам відновить внутрішній граф.
+                # --------------------------------------------------
+                # RESUME OUTER MAS
+                # --------------------------------------------------
+
                 result = await app.ainvoke(
                     Command(
                         resume={
@@ -723,28 +919,48 @@ async def run_mas():
                     config=config,
                 )
 
-            # --------------------------------------
-            # Результати
-            # --------------------------------------
+            # --------------------------------------------------
+            # FINAL RESULT
+            # --------------------------------------------------
 
-            print("\nSELECTED AGENT:")
-            print(result["current_agent"])
+            print(
+                "\nSELECTED AGENT:"
+            )
 
-            print("\nTRAJECTORY:")
+            print(
+                result["current_agent"]
+            )
+
+            print(
+                "\nTRAJECTORY:"
+            )
+
             for step in result["trajectory"]:
+
                 print(
                     f'{step["agent_name"]}: '
                     f'{step["action"]}'
                 )
 
-            print("\nPENDING APPROVAL:")
-            print(result["pending_approval"])
+            print(
+                "\nPENDING APPROVAL:"
+            )
 
-            print("\nFINAL RESULT:")
+            print(
+                result["pending_approval"]
+            )
+
+            print(
+                "\nFINAL RESULT:"
+            )
+
             for answer in result["results"]:
+
                 print(answer)
 
-            print("\n" + "=" * 65)
+            print(
+                "\n" + "=" * 65
+            )
 
 
 # ==================================================
@@ -753,4 +969,6 @@ async def run_mas():
 
 if __name__ == "__main__":
 
-    asyncio.run(run_mas())
+    asyncio.run(
+        run_mas()
+    )

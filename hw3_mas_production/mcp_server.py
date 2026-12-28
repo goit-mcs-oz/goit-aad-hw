@@ -3,6 +3,7 @@ from datetime import datetime
 from math import radians, sin, cos, asin, sqrt
 import json
 
+from knowledge import search_knowledge_service
 from logger import TrajectoryLogger
 
 from langchain_core.tools import tool
@@ -162,6 +163,25 @@ class DistanceInput(BaseModel):
 
         return self
 
+
+class KnowledgeInput(BaseModel):
+    """Параметри пошуку в базі знань."""
+
+    query: str = Field(
+        description="Пошуковий запит до бази знань"
+    )
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, v: str) -> str:
+
+        if not v or len(v.strip()) < 2:
+            raise ValueError(
+                "Пошуковий запит повинен містити "
+                "мінімум 2 символи"
+            )
+
+        return v.strip()
 
 # ============================================================
 # MOCK DATA
@@ -498,6 +518,55 @@ mcp_get_weather.
 Дата: {date}
 """
 
+@mcp.tool()
+def mcp_search_knowledge(query: str) -> str:
+    """
+    MCP Tool: пошук інформації в базі знань (RAG).
+
+    Використовуй цей інструмент для отримання
+    довідкової інформації, фактів, правил
+    та рекомендацій щодо подорожей Україною.
+
+    НЕ використовуй для:
+    - математичних обчислень;
+    - бронювання готелів;
+    - виконання зовнішніх дій.
+
+    Args:
+        query: Пошуковий запит.
+    """
+
+    try:
+        params = KnowledgeInput(query=query)
+
+        documents = search_knowledge_service(
+            params.query
+        )
+
+        if not documents:
+            return make_response(
+                "success",
+                data={
+                    "query": params.query,
+                    "documents": [],
+                    "message": "Інформацію не знайдено"
+                }
+            )
+
+        return make_response(
+            "success",
+            data={
+                "query": params.query,
+                "documents": documents,
+                "count": len(documents)
+            }
+        )
+
+    except Exception as e:
+        return make_response(
+            "error",
+            error=str(e)
+        )
 
 # ============================================================
 # MCP SERVER STARTUP
