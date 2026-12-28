@@ -27,7 +27,7 @@ class MASState(TypedDict):
 # ── Structured output для supervisor ──
 class RouteDecision(BaseModel):
     """Рішення супервізора, до якого агента надіслати запит."""
-    action: Literal['planner', 'booker', 'advisor', 'general'] = Field(
+    action: Literal['informer', 'booker', 'researcher', 'general'] = Field(
         description='Цільовий агент або "general" для нерозпізнаних запитів',
     )
     reasoning: str = Field(description='Коротке пояснення вибору')
@@ -63,9 +63,9 @@ def log_step(agent: str, node: str, action: str, output: str, tools: list = None
 
 # ── Supervisor вузол ──
 SUPERVISOR_SYSTEM = """Ти — супервізор customer-support MAS. Маршрутизуй запит:
-- advisor: про планування подорожей
-- booker: про бронювання готів
-- researcher_agent: довідкові питання — "як", "які правила", "що таке X" щодо подорожей
+- informer: запитання про погоду на місці, відстані
+- booker: про бронювання готелів
+- researcher: довідкові питання: "які правила", "що таке X" щодо подорожей
 - general: вітання, нерозпізнані запити
 
 Поверни RouteDecision з action та коротким reasoning."""
@@ -92,7 +92,7 @@ def supervisor_node(state: MASState) -> dict:
 # general_agent  — fallback для нерозпізнаних запитів
 
 # ── Router (conditional edge) ──
-def route(state: MASState) -> Literal['booker', 'advisor', 'researcher', 'researcher', '__end__']:
+def route(state: MASState) -> Literal['booker', 'informer', 'researcher', 'researcher', '__end__']:
     if state.get('completed'): return '__end__'
     return state.get('current_agent', 'general')
 
@@ -101,7 +101,7 @@ def booker_agent(state: MASState) -> dict:
             'completed': True
         }
 
-def advisor_agent(state: MASState) -> dict:
+def informer_agent(state: MASState) -> dict:
     user_request = _last_user_message(state)
     
     result = react_agent.invoke({
@@ -159,7 +159,7 @@ def general_agent(state: MASState) -> dict:
 g = StateGraph(MASState)
 g.add_node('supervisor', supervisor_node)
 g.add_node('booker', booker_agent)
-g.add_node('advisor', advisor_agent)
+g.add_node('informer', informer_agent)
 g.add_node('researcher', researcher_agent)
 g.add_node('general', general_agent)
 
@@ -169,7 +169,7 @@ g.add_conditional_edges(
     route,
     {
         'booker': 'booker',
-        'advisor': 'advisor',
+        'informer': 'informer',
         'researcher': 'researcher',
         'general': 'general',
         '__end__': END,
@@ -188,8 +188,8 @@ app = g.compile(checkpointer=saver)
 
 # ── Демо ──
 if __name__ == "__main__":
-    for tid, query in [('1', 'Яка погода у Києві на 30.12.2026?'),
-                       #('2', 'Пристрій не вмикається після оновлення прошивки'),
+    for tid, query in [#('1', 'Яка погода у Києві на 30.12.2026?'),
+                       ('2', 'Пристрій не вмикається після оновлення прошивки'),
                        #('3', 'Які правила повернення коштів за невикористаний період?')
                        ]:
         config = {'configurable': {'thread_id': f'demo-{tid}'}}
