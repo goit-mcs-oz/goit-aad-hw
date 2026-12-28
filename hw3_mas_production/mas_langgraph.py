@@ -428,7 +428,7 @@ async def booker_agent(
 
     child_config = get_child_config(
         config,
-        "booker7"
+        "booker8"
     )
 
     print("\n[BOOKER] Processing request...")
@@ -633,7 +633,7 @@ async def researcher_agent(
 
     child_config = get_child_config(
         config,
-        "researcher2"
+        "researcher3"
     )
 
     print(
@@ -845,6 +845,11 @@ for agent_name in [
 # ==================================================
 
 async def run_mas():
+
+    load_dotenv()
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGSMITH_API_KEY"] = os.getenv("LANGSMITH_API_KEY")
+    os.environ["LANGSMITH_PROJECT"] = os.getenv("LANGSMITH_PROJECT")
 
     global plan_execute_agent_with_memory
     global trajectory_logger
