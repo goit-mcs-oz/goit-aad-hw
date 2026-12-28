@@ -1,5 +1,4 @@
 
-
 import os
 import asyncio
 import operator
@@ -7,6 +6,7 @@ import time
 
 from typing import Annotated, Literal, TypedDict
 
+from langgraph.types import Command, interrupt
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
@@ -19,7 +19,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from react_agent import react_agent
-from plan_execute import plan_execute_agent_with_memory
+from plan_execute import build_plan_execute_agent
 
 
 # ==================================================
@@ -33,6 +33,7 @@ API_KEY = os.getenv("OPENROUTER_API_KEY")
 if not API_KEY:
     raise ValueError("OPENROUTER_API_KEY не знайдено у .env")
 
+
 # ==================================================
 # 2. LLM
 # ==================================================
@@ -43,8 +44,19 @@ llm = ChatOpenAI(
     api_key=API_KEY,
 )
 
+
 # ==================================================
-# 3. STATE
+# 3. PLAN-EXECUTE AGENT
+# ==================================================
+
+# Ініціалізується всередині run_mas()
+# тим самим AsyncSqliteSaver, що й зовнішній MAS.
+
+plan_execute_agent_with_memory = None
+
+
+# ==================================================
+# 4. STATE
 # ==================================================
 
 class MASState(TypedDict):
@@ -66,7 +78,7 @@ class MASState(TypedDict):
 
 
 # ==================================================
-# 4. STRUCTURED OUTPUT
+# 5. STRUCTURED OUTPUT
 # ==================================================
 
 class RouteDecision(BaseModel):
@@ -89,7 +101,7 @@ supervisor_llm = llm.with_structured_output(RouteDecision)
 
 
 # ==================================================
-# 5. SYSTEM PROMPTS
+# 6. SYSTEM PROMPTS
 # ==================================================
 
 SUPERVISOR_SYSTEM = """
@@ -107,9 +119,6 @@ SUPERVISOR_SYSTEM = """
 
 2. booker:
    - бронювання готелів;
-   - пошук готелів;
-   - перевірка умов бронювання;
-   - виконання бронювання.
 
 3. researcher:
    - довідкові питання про подорожі;
@@ -151,7 +160,7 @@ GENERAL_SYSTEM = """
 
 
 # ==================================================
-# 6. HELPERS
+# 7. HELPERS
 # ==================================================
 
 def last_user_message(state: MASState) -> str:
@@ -209,7 +218,7 @@ def get_child_config(
 
 
 # ==================================================
-# 7. SUPERVISOR NODE
+# 8. SUPERVISOR NODE
 # ==================================================
 
 async def supervisor_node(state: MASState) -> dict:
@@ -241,7 +250,7 @@ async def supervisor_node(state: MASState) -> dict:
 
 
 # ==================================================
-# 8. ROUTER
+# 9. ROUTER
 # ==================================================
 
 def route(
@@ -269,8 +278,8 @@ def route_after_agent(state: MASState):
 
 
 # ==================================================
-# 9. BOOKER AGENT
-# Plan-and-Execute
+# 10. BOOKER AGENT
+# Plan-and-Execute + HITL bridge
 # ==================================================
 
 async def booker_agent(
@@ -278,27 +287,88 @@ async def booker_agent(
     config: RunnableConfig,
 ) -> dict:
 
+    global plan_execute_agent_with_memory
+
     user_request = last_user_message(state)
 
-    child_config = get_child_config(
-        config,
-        "booker",
-    )
+    # Окремий thread_id внутрішнього графа
+    child_config = get_child_config(config, "booker1")
 
     print("\n[BOOKER] Processing request...")
 
-    result = await plan_execute_agent_with_memory.ainvoke(
-        {
-            "messages": [
-                HumanMessage(content=user_request)
-            ],
-            "plan": [],
-            "current_step": 0,
-            "results": [],
-            "completed": False,
-        },
-        config=child_config,
+    initial_state = {
+        "messages": [
+            HumanMessage(content=user_request)
+        ],
+        "plan": [],
+        "current_step": 0,
+        "results": [],
+        "completed": False,
+    }
+
+    # --------------------------------------------------
+    # Перевіряємо, чи внутрішній граф вже очікує resume
+    # --------------------------------------------------
+
+    snapshot = await plan_execute_agent_with_memory.aget_state(
+        child_config
     )
+
+    pending_interrupt = None
+
+    for task in snapshot.tasks:
+
+        if task.interrupts:
+            pending_interrupt = task.interrupts[0]
+            break
+
+    # --------------------------------------------------
+    # Випадок 1: внутрішній граф вже зупинений на HITL
+    # --------------------------------------------------
+
+    if pending_interrupt is not None:
+
+        # Передаємо interrupt внутрішнього графа назовні
+        approval = interrupt(pending_interrupt.value)
+
+        # Відновлюємо внутрішній граф
+        result = await plan_execute_agent_with_memory.ainvoke(
+            Command(resume=approval),
+            config=child_config,
+        )
+
+    # --------------------------------------------------
+    # Випадок 2: перший запуск внутрішнього графа
+    # --------------------------------------------------
+
+    else:
+
+        result = await plan_execute_agent_with_memory.ainvoke(
+            initial_state,
+            config=child_config,
+        )
+
+    # --------------------------------------------------
+    # Якщо внутрішній граф знову викликав interrupt,
+    # передаємо його зовнішньому MAS
+    # --------------------------------------------------
+
+    while result.get("__interrupt__"):
+
+        inner_interrupt = result["__interrupt__"][0]
+
+        # Зупиняємо зовнішній MAS
+        approval = interrupt(inner_interrupt.value)
+
+        # Після resume відновлюємо внутрішній граф
+        result = await plan_execute_agent_with_memory.ainvoke(
+            Command(resume=approval),
+            config=child_config,
+        )
+
+    # --------------------------------------------------
+    # Фінальний результат
+    # --------------------------------------------------
 
     messages = result.get("messages", [])
 
@@ -308,10 +378,7 @@ async def booker_agent(
         else "Не вдалося отримати результат бронювання."
     )
 
-    # Перевіряємо, чи дочірній граф зупинився
-    # на interrupt для Human-in-the-Loop.
-
-    interrupted = bool(result.get("__interrupt__"))
+    print("\n[BOOKER RESULT]:", answer)
 
     return {
         "results": [
@@ -319,7 +386,7 @@ async def booker_agent(
             answer,
         ],
 
-        "pending_approval": interrupted,
+        "pending_approval": False,
 
         "completed": True,
 
@@ -335,7 +402,7 @@ async def booker_agent(
 
 
 # ==================================================
-# 10. INFORMER AGENT
+# 11. INFORMER AGENT
 # ReAct + MCP
 # ==================================================
 
@@ -379,7 +446,7 @@ async def informer_agent(state: MASState) -> dict:
 
 
 # ==================================================
-# 11. RESEARCHER AGENT
+# 12. RESEARCHER AGENT
 # Agentic RAG
 # ==================================================
 
@@ -388,18 +455,16 @@ async def researcher_agent(
     config: RunnableConfig,
 ) -> dict:
 
+    global plan_execute_agent_with_memory
+
     user_request = last_user_message(state)
 
-    child_config = get_child_config(
-        config,
-        "researcher",
-    )
+    # Окремий thread_id для researcher
+    child_config = get_child_config(config, "researcher")
 
     print("\n[RESEARCHER] Processing request...")
 
-    # Тут використовується твій наявний
-    # Plan-and-Execute граф.
-    #
+    # Тут використовується наявний Plan-Execute граф.
     # Якщо маєш окремий Agentic RAG граф,
     # заміни його тут на відповідний .ainvoke().
 
@@ -444,7 +509,7 @@ async def researcher_agent(
 
 
 # ==================================================
-# 12. GENERAL AGENT
+# 13. GENERAL AGENT
 # ==================================================
 
 async def general_agent(state: MASState) -> dict:
@@ -490,7 +555,7 @@ async def general_agent(state: MASState) -> dict:
 
 
 # ==================================================
-# 13. BUILD MAS GRAPH
+# 14. BUILD MAS GRAPH
 # ==================================================
 
 g = StateGraph(MASState)
@@ -536,17 +601,25 @@ for agent_name in [
 
 
 # ==================================================
-# 14. ASYNC SQLITE CHECKPOINTER
+# 15. ASYNC SQLITE CHECKPOINTER
 # ==================================================
 
 async def run_mas():
+
+    global plan_execute_agent_with_memory
 
     async with AsyncSqliteSaver.from_conn_string(
         "agent_state.db"
     ) as saver:
 
+        # Зовнішній MAS
         app = g.compile(
             checkpointer=saver
+        )
+
+        # Внутрішній Plan-Execute Agent
+        plan_execute_agent_with_memory = (
+            build_plan_execute_agent(saver)
         )
 
         # ==========================================
@@ -556,21 +629,23 @@ async def run_mas():
         test_queries = [
 
             (
-                "1",
-                "Яка погода у Києві на 30.12.2026?",
+                 "1",
+                 "Яка погода у Києві на 30.12.2026?",
             ),
 
             # (
             #     "2",
-            #     "Популярні туристичні місця України",
-            # ),
-
-            # (
-            #     "3",
-            #     "Виконай бронювання Hilton на 31.12.2026, "
-            #     "3 ночі, загальна вартість 300 EUR",
-            # ),
-
+            #    "Популярні туристичні місця України",
+            #),
+            
+            #(
+            #    "3",
+            #    "Виконай бронювання Hilton на 31.12.2026, "
+            #    "3 ночі, загальна вартість 300 EUR. "
+            #    "Одразу перейти до бронювання з фіксованими "
+            #    "параметрами з відповідним інструментом",
+            #)
+            
         ]
 
         # ==========================================
@@ -608,10 +683,49 @@ async def run_mas():
             print("USER:", query)
             print("=" * 65)
 
+            # --------------------------------------
+            # Перший запуск MAS
+            # --------------------------------------
+
             result = await app.ainvoke(
                 initial_state,
                 config=config,
             )
+
+            # --------------------------------------
+            # HITL: очікування підтвердження
+            # --------------------------------------
+
+            while result.get("__interrupt__"):
+
+                interruption = result["__interrupt__"][0]
+
+                print("\n" + "=" * 65)
+                print("ПОТРІБНЕ ПІДТВЕРДЖЕННЯ")
+                print("=" * 65)
+
+                print(interruption.value)
+
+                answer = input(
+                    "\nПідтвердити бронювання? (yes/no): "
+                ).strip().lower()
+
+                approved = answer in ("yes", "y", "так")
+
+                # Resume зовнішнього MAS.
+                # Booker сам відновить внутрішній граф.
+                result = await app.ainvoke(
+                    Command(
+                        resume={
+                            "approved": approved
+                        }
+                    ),
+                    config=config,
+                )
+
+            # --------------------------------------
+            # Результати
+            # --------------------------------------
 
             print("\nSELECTED AGENT:")
             print(result["current_agent"])
@@ -634,7 +748,7 @@ async def run_mas():
 
 
 # ==================================================
-# 15. MAIN
+# 16. MAIN
 # ==================================================
 
 if __name__ == "__main__":

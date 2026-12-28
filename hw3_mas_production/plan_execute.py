@@ -1,262 +1,420 @@
-from knowledge import search_knowledge
-from tools import book_hotel, get_distance, get_latitude_longitude, get_weather
-from pydantic import BaseModel, Field
-from typing import Annotated, TypedDict, Literal
-import operator
-from langgraph.graph import StateGraph, START, END
+
 import os
+import operator
+
+from typing import Annotated, TypedDict, Literal
+
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
+
 from langchain_openai import ChatOpenAI
-from langchain_core.tools import tool
-from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
-import sqlite3
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.types import interrupt, Command
- 
-# ── Structured Output Models ─────────────────────────────────────
+from langchain_core.messages import (
+    HumanMessage,
+    AIMessage,
+    SystemMessage,
+)
+
+from langgraph.graph import StateGraph, START, END
+from langgraph.types import interrupt
+
+from knowledge import search_knowledge
+from tools import (
+    book_hotel,
+    get_distance,
+    get_latitude_longitude,
+    get_weather,
+)
+
+
+# ============================================================
+# 1. MODELS
+# ============================================================
+
 class Plan(BaseModel):
-    """План виконання задачі."""
-    goal: str = Field(description='Головна ціль задачі')
-    steps: list[str] = Field(description='Список кроків для досягнення цілі')
- 
+    goal: str = Field(description="Головна ціль задачі")
+    steps: list[str] = Field(
+        description="Список кроків для досягнення цілі"
+    )
+
+
 class ReplanDecision(BaseModel):
-    """Рішення replanner: продовжити, перепланувати або завершити."""
-    action: Literal['continue', 'replan', 'finish'] = Field(
-        description='continue=виконати наступний крок, replan=змінити план, finish=завершити'
-    )
-    updated_steps: list[str] | None = Field(
-        default=None,
-        description='Оновлені кроки (тільки якщо action=replan)',
-    )
-    reasoning: str = Field(description='Пояснення рішення')
- 
-# ── State ────────────────────────────────────────────────────────
+    action: Literal["continue", "replan", "finish"]
+    updated_steps: list[str] | None = None
+    reasoning: str
+
+
+# ============================================================
+# 2. STATE
+# ============================================================
+
 class PlanExecuteState(TypedDict):
     messages: Annotated[list, operator.add]
-    plan: list[str]           # список кроків
-    current_step: int         # поточний крок (0-indexed)
-    results: list[str]        # результати виконаних кроків
+    plan: list[str]
+    current_step: int
+    results: list[str]
     completed: bool
- 
-# ── LLM ──────────────────────────────────────────────────────────
+
+
+# ============================================================
+# 3. LLM
+# ============================================================
+
 load_dotenv()
+
+api_key = os.getenv("OPENROUTER_API_KEY")
+
+if not api_key:
+    raise ValueError("OPENROUTER_API_KEY не знайдено")
 
 llm = ChatOpenAI(
     model="google/gemini-3.8-flash",
     base_url="https://openrouter.ai/api/v1",
-    api_key=os.getenv("OPENROUTER_API_KEY"),
+    api_key=api_key,
 )
+
 planner_llm = llm.with_structured_output(Plan)
 replanner_llm = llm.with_structured_output(ReplanDecision)
- 
-# tools
-tools = [get_weather, get_latitude_longitude, get_distance, search_knowledge]
-tools_by_name = {t.name: t for t in tools}
- 
-# ── Planner Node ─────────────────────────────────────────────────
+
+
+# ============================================================
+# 4. TOOLS
+# ============================================================
+
+tools = [
+    get_weather,
+    get_latitude_longitude,
+    get_distance,
+    search_knowledge,
+]
+
+all_tools = tools + [book_hotel]
+
+tools_by_name = {
+    tool.name: tool
+    for tool in all_tools
+}
+
+RISKY_TOOLS = {
+    book_hotel.name
+}
+
+
+# ============================================================
+# 5. HELPERS
+# ============================================================
+
+def get_user_request(state: PlanExecuteState) -> str:
+    """Отримує початковий запит користувача."""
+
+    for message in state["messages"]:
+        if isinstance(message, HumanMessage):
+            return str(message.content)
+
+    return ""
+
+
+# ============================================================
+# 6. PLANNER NODE
+# ============================================================
+
 def planner_node(state: PlanExecuteState) -> dict:
-    """Генерує план виконання задачі."""
-    user_msg = state['messages'][0] if state['messages'] else ''
-    prompt = (
-        f'Створи план для виконання задачі: {user_msg}\n'
-        f'Розбий на 2-5 конкретних кроків. Кожен крок має бути виконуваним.'
-    )
-    plan = planner_llm.invoke(prompt)
+
+    user_request = get_user_request(state)
+
+    plan = planner_llm.invoke([
+        SystemMessage(
+            content=(
+                "Ти Planner Agent. "
+                "Створи послідовний план виконання запиту. "
+                "План повинен містити від 2 до 5 конкретних кроків."
+            )
+        ),
+        HumanMessage(content=user_request),
+    ])
+
     return {
-        'plan': plan.steps,
-        'current_step': 0,
-        'results': [],
-        'messages': [AIMessage(content=f'План: {plan.steps}')],
+        "plan": plan.steps,
+        "current_step": 0,
+        "results": [],
+        "completed": False,
+        "messages": [
+            AIMessage(
+                content=f"Створено план:\n{plan.steps}"
+            )
+        ],
     }
- 
-# ── Executor з HITL ──────────────────────────────────────────────
-RISKY_TOOLS = {'book_hotel'}  # Набір ризикових tools
- 
-# ── Executor Node ────────────────────────────────────────────────
- 
+
+
+# ============================================================
+# 7. EXECUTOR NODE WITH HITL
+# ============================================================
+
 def executor_with_hitl(state: PlanExecuteState) -> dict:
-    """Executor з interrupt для ризикових tools."""
-    step_idx = state['current_step']
-    plan = state['plan']
 
-    if step_idx >= len(plan):
-        return {'completed': True}
- 
-    current_step = plan[step_idx]
-    llm_with_tools = llm.bind_tools(tools + [book_hotel])
-    response = llm_with_tools.invoke(
-        f'Виконай цей крок: {current_step}\n'
-        f'Попередні результати: {state["results"]}'
-    )
+    current_step = state["current_step"]
+    plan = state["plan"]
 
-    result = response.text
-    # Перевірити, чи tool ризиковий
-    if hasattr(response, 'tool_calls') and response.tool_calls:
-        for tc in response.tool_calls:
-            if tc['name'] in RISKY_TOOLS:
-                # ── INTERRUPT: зупинити для підтвердження ────────
-                approval = interrupt({
-                    'action': tc['name'],
-                    'args': tc['args'],
-                    'message': (
-                        f'Підтвердіть ризикову дію:\n'
-                        f'Tool: {tc["name"]}\n'
-                        f'Параметри: {tc["args"]}'
-                    ),
-                })
- 
-                if isinstance(approval, dict) and approval.get('approved'):
-                    # Виконати tool після підтвердження
-                    tool_fn = tools_by_name.get(tc['name'], book_hotel)
-                    result = tool_fn.invoke(tc['args'])
-                    # Повертаємо результат tool, НЕ перезаписуємо response.content
-                    return {
-                        'current_step': step_idx + 1,
-                        'results': [*state['results'], f'Крок {step_idx+1}: {tc["name"]}: {result}'],
-                        'messages': [AIMessage(content=f'Крок {step_idx+1}: {result}')],
-                    }
-                else:
-                    result = f'Відхилено оператором: {approval.get("reason", "") if isinstance(approval, dict) else ""}'
-                    return {
-                        'current_step': step_idx + 1,
-                        'results': [*state['results'], f'Крок {step_idx+1}: {result}'],
-                        'messages': [AIMessage(content=result)],
-                    }
-            else:
-                tool_fn = tools_by_name.get(tc['name'])
-                if tool_fn:
-                    tool_result = tool_fn.invoke(tc['args'])
-                    result = f'{tc["name"]}: {tool_result}'
+    if current_step >= len(plan):
+        return {
+            "completed": True,
+        }
+
+    step = plan[current_step]
+
+    user_request = get_user_request(state)
+
+    previous_results = "\n".join(state["results"])
+
+    messages = [
+        SystemMessage(
+            content=(
+                "Ти Executor Agent. "
+                "Виконуй поточний крок плану. "
+                "Використовуй доступні tools, якщо вони потрібні. "
+                "Не вигадуй результати виконання інструментів. "
+                "Для бронювання готелю використовуй book_hotel."
+            )
+        ),
+        HumanMessage(
+            content=f"""
+Початковий запит:
+{user_request}
+
+Поточний крок:
+{step}
+
+Результати попередніх кроків:
+{previous_results}
+
+Виконай поточний крок.
+"""
+        ),
+    ]
+
+    response = llm.bind_tools(all_tools).invoke(messages)
+
+    step_results = []
+
+    # --------------------------------------------------------
+    # Виконання tool calls
+    # --------------------------------------------------------
+
+    for tool_call in response.tool_calls:
+
+        tool_name = tool_call["name"]
+        tool_args = tool_call["args"]
+
+        tool = tools_by_name.get(tool_name)
+
+        if tool is None:
+            step_results.append(
+                f"Tool {tool_name} не знайдено"
+            )
+            continue
+
+        # ----------------------------------------------------
+        # HITL: підтвердження ризикової операції
+        # ----------------------------------------------------
+
+        if tool_name in RISKY_TOOLS:
+
+            approval = interrupt({
+                "action": tool_name,
+                "args": tool_args,
+                "message": (
+                    "Потрібне підтвердження перед бронюванням готелю."
+                ),
+            })
+
+            if (
+                not isinstance(approval, dict)
+                or approval.get("approved") is not True
+            ):
+                step_results.append(
+                    "Бронювання скасовано користувачем."
+                )
+                continue
+
+        # ----------------------------------------------------
+        # Виконання tool
+        # ----------------------------------------------------
+
+        try:
+            tool_result = tool.invoke(tool_args)
+
+            step_results.append(
+                f"{tool_name}: {tool_result}"
+            )
+
+        except Exception as e:
+            step_results.append(
+                f"Помилка виконання {tool_name}: {str(e)}"
+            )
+
+    # --------------------------------------------------------
+    # Якщо LLM не викликав tools
+    # --------------------------------------------------------
+
+    if not response.tool_calls:
+        step_results.append(str(response.content))
+
+    result_text = "\n".join(step_results)
 
     return {
-        'current_step': step_idx + 1,
-        'results': [*state['results'], f'Крок {step_idx+1}: {result}'],
-        'messages': [AIMessage(content=f'Виконано крок {step_idx+1}: {result}')],
+        "current_step": current_step + 1,
+        "results": [result_text],
+        "messages": [
+            AIMessage(
+                content=f"Результат кроку {current_step + 1}:\n{result_text}"
+            )
+        ],
     }
 
-def executor_node(state: PlanExecuteState) -> dict:
-    """Виконує поточний крок плану."""
-    step_idx = state['current_step']
-    plan = state['plan']
- 
-    if step_idx >= len(plan):
-        return {'completed': True}
- 
-    current_step = plan[step_idx]
- 
-    # Виконати крок через LLM з tools
-    llm_with_tools = llm.bind_tools(tools)
-    response = llm_with_tools.invoke(
-        f'Виконай цей крок: {current_step}\n'
-        f'Попередні результати: {state["results"]}'
-    )
- 
-    # Якщо LLM викликав tool — виконати
-    result = response.text
-    if hasattr(response, 'tool_calls') and response.tool_calls:
-        for tc in response.tool_calls:
-            tool_fn = tools_by_name.get(tc['name'])
-            if tool_fn:
-                tool_result = tool_fn.invoke(tc['args'])
-                result = f'{tc["name"]}: {tool_result}'
- 
-    return {
-        'current_step': step_idx + 1,
-        'results': [*state['results'], f'Крок {step_idx+1}: {result}'],
-        'messages': [AIMessage(content=f'Виконано крок {step_idx+1}: {result}')],
-    }
- 
-# ── Replanner Node ───────────────────────────────────────────────
+
+# ============================================================
+# 8. REPLANNER NODE
+# ============================================================
+
 def replanner_node(state: PlanExecuteState) -> dict:
-    """Вирішує: продовжити, перепланувати або завершити."""
-    plan = state['plan']
-    step_idx = state['current_step']
-    results = state['results']
- 
-    if step_idx >= len(plan):
-        return {'completed': True}
- 
-    remaining = plan[step_idx:]
-    prompt = (
-        f'Оціни прогрес виконання:\n'
-        f'План: {plan}\n'
-        f'Виконано кроків: {step_idx}/{len(plan)}\n'
-        f'Результати: {results}\n'
-        f'Залишилось: {remaining}\n'
-        f'Рішення: continue (наступний крок), replan (змінити план), finish (завершити)?'
-    )
-    decision = replanner_llm.invoke(prompt)
- 
-    if decision.action == 'finish':
-        return {'completed': True, 'messages': [AIMessage(content=f'Завершено: {decision.reasoning}')]}
-    elif decision.action == 'replan' and decision.updated_steps:
-        return {'plan': decision.updated_steps, 'current_step': 0}
- 
-    return {}  # continue — нічого не змінювати
- 
-# ── Router ───────────────────────────────────────────────────────
-def should_end(state: PlanExecuteState) -> Literal['executor', '__end__']:
-    if state.get('completed'):
-        return '__end__'
-    return 'executor'
- 
-# ── Граф ─────────────────────────────────────────────────────────
-graph = StateGraph(PlanExecuteState)
-graph.add_node('planner', planner_node)
-graph.add_node('executor', executor_node)
-#graph.add_node('executor', executor_with_hitl)
-graph.add_node('replanner', replanner_node)
- 
-graph.add_edge(START, 'planner')
-graph.add_edge('planner', 'executor')
-graph.add_edge('executor', 'replanner')
-graph.add_conditional_edges('replanner', should_end)
 
-# Компілюємо БЕЗ checkpointer (додамо в Завданні 2)
-app = graph.compile()
-
-conn = sqlite3.connect('agent_state.db', check_same_thread=False)
-saver = SqliteSaver(conn)
- 
-# Компілюємо граф з checkpointer
-plan_execute_agent_with_memory = graph.compile(checkpointer=saver)
-
-# ── Запуск з thread_id ───────────────────────────────────────────
-config = {'configurable': {'thread_id': 'session-007'}}
-
- 
-# ── Відновлення стану (після перезапуску програми) ────────────────
-# Той самий thread_id → продовжить з останнього checkpoint
-
-state = plan_execute_agent_with_memory.get_state(config)
-"""
-config = {'configurable': {'thread_id': 'hitl-demo-41'}}
-
-result = app_with_memory.invoke(
-    {
-        'messages': [
-            HumanMessage(content="Виконай бронювання, Hilton на 15.12.2026, 3 ночі, Загальна вартість 300 EUR" \
-            "Одразу перейти до бронювання з фіксованими параметрами")
+    if state["current_step"] >= len(state["plan"]):
+        return {
+            "completed": True,
+            "messages": [
+                AIMessage(content="План виконано.")
             ],
-        'plan': [],
-        'current_step': 0,
-        'results': [],
-        'completed': False,
-    },
-    config=config,
-)
+        }
+
+    user_request = get_user_request(state)
+
+    decision = replanner_llm.invoke([
+        SystemMessage(
+            content=(
+                "Ти Replanner Agent. "
+                "Проаналізуй виконані кроки та виріши, "
+                "чи потрібно продовжити, змінити план або завершити."
+            )
+        ),
+        HumanMessage(
+            content=f"""
+Початковий запит:
+{user_request}
+
+Поточний план:
+{state["plan"]}
+
+Виконано кроків:
+{state["current_step"]}
+
+Результати:
+{state["results"]}
+
+Обери дію:
+- continue: продовжити поточний план;
+- replan: створити новий план;
+- finish: завершити роботу.
 """
-#print("RESULT:", result)
-#print("INTERRUPT:", result.get("__interrupt__"))
+        ),
+    ])
 
-#print("-----------")
+    if decision.action == "finish":
+        return {
+            "completed": True,
+            "messages": [
+                AIMessage(
+                    content=f"Завершено: {decision.reasoning}"
+                )
+            ],
+        }
 
-# Approve:
-#result = app_with_memory.invoke(Command(resume={'approved': True}), config=config)
-#print("RESULT Approve:", result)
+    if decision.action == "replan":
 
-#Reject:
-#result = app_with_memory.invoke(Command(resume={'approved': False, 'reason': 'Занадто дорого'}),config=config)
-#print("RESULT Reject:", result)
+        if not decision.updated_steps:
+            return {
+                "completed": True,
+                "messages": [
+                    AIMessage(
+                        content="Новий план не містить кроків."
+                    )
+                ],
+            }
+
+        return {
+            "plan": decision.updated_steps,
+            "current_step": 0,
+            "messages": [
+                AIMessage(
+                    content=(
+                        f"План оновлено: {decision.updated_steps}"
+                    )
+                )
+            ],
+        }
+
+    return {
+        "messages": [
+            AIMessage(
+                content=f"Продовжую виконання: {decision.reasoning}"
+            )
+        ],
+    }
 
 
+# ============================================================
+# 9. ROUTING
+# ============================================================
+
+def should_end(state: PlanExecuteState):
+
+    if state["completed"]:
+        return END
+
+    if state["current_step"] >= len(state["plan"]):
+        return END
+
+    return "executor"
+
+
+# ============================================================
+# 10. GRAPH
+# ============================================================
+
+graph = StateGraph(PlanExecuteState)
+
+graph.add_node("planner", planner_node)
+graph.add_node("executor", executor_with_hitl)
+graph.add_node("replanner", replanner_node)
+
+graph.add_edge(START, "planner")
+graph.add_edge("planner", "executor")
+graph.add_edge("executor", "replanner")
+
+graph.add_conditional_edges(
+    "replanner",
+    should_end,
+    {
+        "executor": "executor",
+        END: END,
+    },
+)
+
+
+# ============================================================
+# 11. BUILD AGENT WITH CHECKPOINTER
+# ============================================================
+
+def build_plan_execute_agent(checkpointer):
+
+    """
+    Створює Plan-Execute Agent з підтримкою checkpointing
+    та HITL через interrupt().
+    """
+
+    if checkpointer is None:
+        raise ValueError(
+            "Необхідно передати реальний checkpointer."
+        )
+
+    return graph.compile(
+        checkpointer=checkpointer
+    )
