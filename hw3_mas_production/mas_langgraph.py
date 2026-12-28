@@ -98,6 +98,12 @@ def route(state: MASState) -> Literal['booker', 'informer', 'researcher', 'resea
     if state.get('completed'): return '__end__'
     return state.get('current_agent', 'general')
 
+def route_after_agent(state: MASState):
+    if state.get('completed', False):
+        return END
+
+    return 'supervisor'
+
 def booker_agent(state: MASState) -> dict:
     user_request = _last_user_message(state)
     config = {'configurable': {'thread_id': 'demo-01'}}
@@ -117,10 +123,11 @@ def booker_agent(state: MASState) -> dict:
 
     # Approve:
     result = app_with_memory.invoke(Command(resume={'approved': True}), config=config)
-    print("RESULT Approve:", result)
+    #print("RESULT Approve:", result)
 
     return {
             'results': [*state['results'], result["messages"][-1].text],
+            'pending_approval': True,
             'completed': True
         }    
 
@@ -214,11 +221,15 @@ g.add_conditional_edges(
         '__end__': END,
     }
 )
-g.add_conditional_edges('general', route)
-# Додайте ребра для кожного агента:
-# - billing: conditional (pending_approval → approval_gate, completed → END, else → billing)
-# - tech: conditional (completed → END, else → tech)
-# - researcher, general: → END
+for agent in ['booker', 'informer', 'researcher', 'general']:
+    g.add_conditional_edges(
+        agent,
+        route_after_agent,
+        {
+            END: END,
+            'supervisor': 'supervisor',
+        }
+    )
 
 # ── Checkpointer ──
 conn = sqlite3.connect('agent_state.db', check_same_thread=False)
@@ -227,10 +238,10 @@ app = g.compile(checkpointer=saver)
 
 # ── Демо ──
 if __name__ == "__main__":
-    for tid, query in [#('1', 'Яка погода у Києві на 30.12.2026?'),
+    for tid, query in [('1', 'Яка погода у Києві на 30.12.2026?'),
                        #('2', 'Популярні туристичні місця України'),
-                       ('3', "Виконай бронювання, Hilton на 31.12.2026, 3 ночі, Загальна вартість 300 EUR" \
-                            "Одразу перейти до бронювання з фіксованими параметрами")
+                       #('3', "Виконай бронювання, Hilton на 31.12.2026, 3 ночі, Загальна вартість 300 EUR" \
+                        #    "Одразу перейти до бронювання з фіксованими параметрами")
                        ]:
         config = {'configurable': {'thread_id': f'demo-{tid}'}}
         result = app.invoke({
@@ -240,3 +251,4 @@ if __name__ == "__main__":
         }, config=config)
         print(f'\n[demo-{tid}] {query[:50]}... → agent={result["current_agent"]}')
         print(f'  trajectory steps: {len(result["trajectory"])}')
+        print('Result:', result["results"])
