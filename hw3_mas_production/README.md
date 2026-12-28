@@ -6,7 +6,7 @@
 3. Встановити залежності: `pip install -r requirements.txt`.
 4. Налаштувати API-ключі: `в .env прописати OPENROUTER_API_KEY=="..." , LANGSMITH_API_KEY, LANGSMITH_PROJECT`.
 
-Тести
+## Тести
 ================================================================== test session starts ==================================================================
 platform darwin -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /Users/oleksandrzazhytskyi/Git-projects/goit-aad-hw/hw3_mas_production/.venv/bin/python3.11
 cachedir: .pytest_cache
@@ -36,8 +36,7 @@ test_mcp_server.py::test_available_cities_weather_data PASSED                   
 test_mcp_server.py::test_weather_analysis_prompt PASSED                                                                                           [ 95%]
 test_mcp_server.py::test_weather_analysis_prompt_instructions PASSED                                                                              [100%]
 
-
-Демо виклик:
+## Демо виклик:
 [12/28/26 23:14:54] INFO     Processing request of type ListToolsRequest                                                                    server.py:733
 Loaded tools: ['mcp_get_weather', 'mcp_get_latitude_longitude', 'mcp_get_distance', 'mcp_book_hotel', 'mcp_search_knowledge']
 [12/28/26 23:14:56] INFO     Processing request of type ListToolsRequest                                                                    server.py:733
