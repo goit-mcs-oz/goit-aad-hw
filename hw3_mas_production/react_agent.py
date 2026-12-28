@@ -83,7 +83,6 @@ def agent_node_safe(state: AgentState) -> dict:
     start = state.get('start', 0)
     if start > 0:
         full_elapsed = state.get('elapsed') + (time.monotonic() - start)
-        print('full_elapsed:', full_elapsed)
         if full_elapsed >= TIMEOUT_SECONDS:
             return {
                     'messages': [AIMessage(content=(
@@ -210,7 +209,7 @@ if __name__ == "__main__":
                 4. Використовуй доступні tools для отримання актуальної інформації.
                 5. Не вигадуй дані, якщо не маєш достовірної інформації.
             """),
-            HumanMessage(content='1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 30.11.2026?')],
+            HumanMessage(content='1. Яка відстань між Kyiv і Lviv? 2. Яка погода у Києві на 30.12.2026?')],
         'step_count': 0,
     })
 

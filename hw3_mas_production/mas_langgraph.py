@@ -8,8 +8,9 @@ from langgraph.prebuilt import ToolNode
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from pydantic import BaseModel, Field
-
-from hw3_mas_production import react_agent
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain.agents import create_agent
+from react_agent import react_agent
 
 # ── State (з ДЗ1: step_count, trajectory; з ДЗ2: plan, current_step, results) ──
 class MASState(TypedDict):
@@ -30,6 +31,16 @@ class RouteDecision(BaseModel):
         description='Цільовий агент або "general" для нерозпізнаних запитів',
     )
     reasoning: str = Field(description='Коротке пояснення вибору')
+
+def _last_user_message(state: MASState) -> str:
+    """
+    Повертає останнє повідомлення користувача зі state.
+    Це окрема допоміжна функція, щоб не дублювати однаковий код.
+    """
+    for message in reversed(state["messages"]):
+        if isinstance(message, HumanMessage):
+            return message.content
+    return ""
 
 # ── LLM ──
 model = 'deepseek/deepseek-v4.1-flash-1214'
@@ -52,7 +63,7 @@ def log_step(agent: str, node: str, action: str, output: str, tools: list = None
 
 # ── Supervisor вузол ──
 SUPERVISOR_SYSTEM = """Ти — супервізор customer-support MAS. Маршрутизуй запит:
-- planner: про планування подорожей
+- advisor: про планування подорожей
 - booker: про бронювання готів
 - researcher_agent: довідкові питання — "як", "які правила", "що таке X" щодо подорожей
 - general: вітання, нерозпізнані запити
@@ -65,6 +76,7 @@ def supervisor_node(state: MASState) -> dict:
         ('system', SUPERVISOR_SYSTEM),
         ('user', user_msg),
     ])
+    print('!!!! decision.action:', decision.action)
     return {
         'current_agent': decision.action,
         'step_count': state.get('step_count', 0) + 1,
@@ -80,7 +92,7 @@ def supervisor_node(state: MASState) -> dict:
 # general_agent  — fallback для нерозпізнаних запитів
 
 # ── Router (conditional edge) ──
-def route(state: MASState) -> Literal['billing', 'tech', 'researcher', 'general', '__end__']:
+def route(state: MASState) -> Literal['booker', 'advisor', 'researcher', 'researcher', '__end__']:
     if state.get('completed'): return '__end__'
     return state.get('current_agent', 'general')
 
@@ -90,25 +102,52 @@ def booker_agent(state: MASState) -> dict:
         }
 
 def advisor_agent(state: MASState) -> dict:
+    user_request = _last_user_message(state)
+    
+    result = react_agent.invoke({
+        'messages': 
+        [SystemMessage(content="""
+                Ти — AI-асистент дослідник, який відповідає на запитання користувача.
+                Правила:
+                1. Відповідай українською мовою.
+                2. Відповідай послідовно на всі запитання.
+                3. Якщо запит містить декілька питань, не пропускай жодного.
+                4. Використовуй доступні tools для отримання актуальної інформації.
+                5. Не вигадуй дані, якщо не маєш достовірної інформації."""),
+                HumanMessage(content=f'{user_request}')],
+                'step_count': 0,
+    })
+    
+    print(result["messages"][-1].text)
     return {
             'completed': True
         }
 
 def researcher_agent(state: MASState) -> dict:
-    result = react_agent.invoke({
-            'messages': 
-            [SystemMessage(content="""
-                    Ти — AI-асистент дослідник, який відповідає на запитання користувача.
-                    Правила:
-                    1. Відповідай українською мовою.
-                    2. Відповідай послідовно на всі запитання.
-                    3. Якщо запит містить декілька питань, не пропускай жодного.
-                    4. Використовуй доступні tools для отримання актуальної інформації.
-                    5. Не вигадуй дані, якщо не маєш достовірної інформації.
-                """),
-                HumanMessage(content='1. Яка відстань між Kyiv і Lviv? 2. Як погода у Lviv на 30.11.2026?')],
-            'step_count': 0,
-        })
+    return {
+            'completed': True
+        }
+
+def general_agent(state: MASState) -> dict:
+    user_request = _last_user_message(state)
+
+    agent = create_agent(
+            model=llm,
+            system_prompt=(
+                "Ти агент який відповідає на загальні питання. "
+            ),
+        )
+    
+    result = agent.invoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": f"{user_request}",
+                    }
+                ]
+            }
+        )
 
     print(result["messages"][-1].text)
 
@@ -116,21 +155,27 @@ def researcher_agent(state: MASState) -> dict:
             'completed': True
         }
 
-def general_agent(state: MASState) -> dict:
-    return {
-            'completed': True
-        }
-
 # ── Граф ──
 g = StateGraph(MASState)
 g.add_node('supervisor', supervisor_node)
-g.add_node('billing', booker_agent)
-g.add_node('tech', advisor_agent)
+g.add_node('booker', booker_agent)
+g.add_node('advisor', advisor_agent)
 g.add_node('researcher', researcher_agent)
 g.add_node('general', general_agent)
 
 g.add_edge(START, 'supervisor')
-g.add_conditional_edges('supervisor', route)
+g.add_conditional_edges(
+    'supervisor',
+    route,
+    {
+        'booker': 'booker',
+        'advisor': 'advisor',
+        'researcher': 'researcher',
+        'general': 'general',
+        '__end__': END,
+    }
+)
+g.add_conditional_edges('general', route)
 # Додайте ребра для кожного агента:
 # - billing: conditional (pending_approval → approval_gate, completed → END, else → billing)
 # - tech: conditional (completed → END, else → tech)
@@ -143,7 +188,7 @@ app = g.compile(checkpointer=saver)
 
 # ── Демо ──
 if __name__ == "__main__":
-    for tid, query in [('1', 'Яка погода у Києві на 31.12.2026?'),
+    for tid, query in [('1', 'Яка погода у Києві на 30.12.2026?'),
                        #('2', 'Пристрій не вмикається після оновлення прошивки'),
                        #('3', 'Які правила повернення коштів за невикористаний період?')
                        ]:
