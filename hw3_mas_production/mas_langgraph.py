@@ -1,6 +1,7 @@
 import os
 import operator, sqlite3, time
 from typing import Annotated, Literal, TypedDict
+from langgraph.types import Command
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
@@ -98,9 +99,30 @@ def route(state: MASState) -> Literal['booker', 'informer', 'researcher', 'resea
     return state.get('current_agent', 'general')
 
 def booker_agent(state: MASState) -> dict:
+    user_request = _last_user_message(state)
+    config = {'configurable': {'thread_id': 'demo-01'}}
+
+    result = app_with_memory.invoke(
+    {
+        'messages': [
+             HumanMessage(content=f'{user_request}')
+            ],
+        'plan': [],
+        'current_step': 0,
+        'results': [],
+        'completed': False,
+    },
+    config=config,
+    )
+
+    # Approve:
+    result = app_with_memory.invoke(Command(resume={'approved': True}), config=config)
+    print("RESULT Approve:", result)
+
     return {
+            'results': [*state['results'], result["messages"][-1].text],
             'completed': True
-        }
+        }    
 
 def informer_agent(state: MASState) -> dict:
     user_request = _last_user_message(state)
@@ -140,7 +162,7 @@ def researcher_agent(state: MASState) -> dict:
     },
     config=config,
     )
-    print('result:',result["messages"][-1].text)
+
     return {
             'results': [*state['results'], result["messages"][-1].text],
             'completed': True
@@ -167,9 +189,8 @@ def general_agent(state: MASState) -> dict:
             }
         )
 
-    print(result["messages"][-1].text)
-
     return {
+            'results': [*state['results'], result["messages"][-1].text],
             'completed': True
         }
 
@@ -207,8 +228,9 @@ app = g.compile(checkpointer=saver)
 # ── Демо ──
 if __name__ == "__main__":
     for tid, query in [#('1', 'Яка погода у Києві на 30.12.2026?'),
-                       ('2', 'Популярні туристичні місця України'),
-                       #('3', 'Які правила повернення коштів за невикористаний період?')
+                       #('2', 'Популярні туристичні місця України'),
+                       ('3', "Виконай бронювання, Hilton на 31.12.2026, 3 ночі, Загальна вартість 300 EUR" \
+                            "Одразу перейти до бронювання з фіксованими параметрами")
                        ]:
         config = {'configurable': {'thread_id': f'demo-{tid}'}}
         result = app.invoke({
